@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "rust-vp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "embed-resource",

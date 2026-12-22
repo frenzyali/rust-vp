@@ -1,6 +1,6 @@
 [package]
 name = "rust-vp"
-version = "0.0.1"
+version = "0.1.0"
 description = "A fast VLC-style video player for Windows (egui + libmpv)"
 publish = false
 edition.workspace = true
