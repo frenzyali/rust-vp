@@ -73,7 +73,7 @@ Volume, mute, shuffle, repeat, window size and place, the last 10 files you open
 - The **Audio** and **Subtitles** menus switch tracks.
 - A subtitle file with the same name as the video (`movie.srt`) is loaded automatically, also for the videos of a dropped folder. You can also drop a subtitle file on the window.
 - Subtitles too early or too late? The Subtitles menu has **−5 s … +5 s** buttons and a size control; `G` / `H` nudge by a tenth of a second.
-- **Find subtitles online…** (in the Subtitles menu) searches [SubDL](https://subdl.com), saves the one you choose next to the video (for example `movie.EN.srt`) and loads it. An existing file is never overwritten. It is **off until you agree** to a short note the first time.
+- **Find subtitles online…** (only in builds made with a SubDL key; the public installer has none) searches [SubDL](https://subdl.com), saves the one you choose next to the video (for example `movie.EN.srt`) and loads it. An existing file is never overwritten. It is **off until you agree** to a short note the first time.
 
 ## 🔒 Privacy
 

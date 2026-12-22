@@ -17,11 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # No SUBDL_API_KEY here: this installer is for public download and a key inside it could be extracted.
       - name: Release build
-        env:
-          # The app's SubDL key for "Find subtitles online" (GitHub secret; empty = the menu entry is hidden).
-          # Not on pull requests: their build scripts could read it and the installer artifact would contain it.
-          SUBDL_API_KEY: ${{ github.event_name != 'pull_request' && secrets.SUBDL_API_KEY || '' }}
         run: cargo build --release --locked -p rust-vp
       - name: Collect the files the installer packs (app, pinned libmpv, license texts)
         shell: bash
