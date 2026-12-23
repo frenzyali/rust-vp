@@ -123,6 +123,7 @@ Volume, mute, playback speed, subtitle size, shuffle, repeat, window size and pl
 - **No telemetry, no accounts, no ads.** The program does not "phone home".
 - The **only** thing that ever uses the internet is *Find subtitles online…*, and only when you press it. It sends the **file name** of the video (not the video), the language you picked, and your internet address (as any website sees). Nothing is sent in the background.
 - Everything you set stays on your PC in `%APPDATA%\rust-vp\settings.json` (see above).
+- While a file is loaded, its **file name** is given to Windows for the media box (the one that appears with the volume or media keys, also on the lock screen). It stays on your PC.
 - The "one window" feature talks only to itself on your own PC (`127.0.0.1`); nothing leaves your computer.
 
 ## 🛠️ Build it yourself

@@ -2,6 +2,7 @@
 //! rust-vp app shell (Claude B). Window + controls bar. Video comes from `rust-vp-player` (Claude A).
 mod instance;
 mod media;
+mod media_keys;
 mod online;
 mod playlist;
 mod settings;

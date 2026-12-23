@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude B (media keys in the background, issue 105)
+**Done (PR):** play/pause, stop, next and previous keys work while the window is in the background or minimised, through Windows' media controls (new dependency: Microsoft's `windows` crate, Windows builds only), and the Windows media box shows the file name and playing/paused. The player's news (file loaded, end of file) is now handled in `App::logic`, which also runs while the window is hidden. README: privacy line added. **Not verified:** nothing tried on a Windows PC; built and linted for Linux and cross-checked for Windows.
+
 ## 2026-12-22 — Claude B (faster start)
 **Done (PR):** the fixed 120 ms wait at every first start is gone; copies started in the same moment are now sorted out by a lock file (`instance.lock` beside `instance.json`), 1 new test. Fat LTO / strip for release builds was tried and dropped: the Windows installer was only 16 KB smaller. **Not verified:** not tried on a Windows PC by a human.
 

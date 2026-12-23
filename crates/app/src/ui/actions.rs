@@ -2,6 +2,8 @@
 //! dialog all produce `Action`s; `App` is the only place that turns them into `Player` calls.
 use std::path::PathBuf;
 
+use crate::media_keys::Key;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Pick files in the system dialog; they replace the playlist and the first one plays.
@@ -158,9 +160,21 @@ pub fn seek_commit(preview: Option<f32>, pointer_down: bool, duration: f64) -> (
     }
 }
 
+/// What a media key does. Windows has separate play and pause keys, so each only acts when it
+/// would change something (a single play/pause key arrives as whichever of the two applies).
+pub fn media_key_action(key: Key, paused: bool) -> Option<Action> {
+    match key {
+        Key::Play => paused.then_some(Action::TogglePause),
+        Key::Pause => (!paused).then_some(Action::TogglePause),
+        Key::Stop => Some(Action::Stop),
+        Key::Next => Some(Action::Next),
+        Key::Previous => Some(Action::Prev),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SUBTITLE_DELAY_STEP, SUBTITLE_SCALE_STEP, delay_label, fraction_to_seconds, is_subtitle_file, seek_commit, speed_label, step_speed, step_tenths, track_label};
+    use super::{SUBTITLE_DELAY_STEP, SUBTITLE_SCALE_STEP, delay_label, fraction_to_seconds, is_subtitle_file, seek_commit, speed_label, step_speed, step_tenths, track_label, Action, Key, media_key_action};
     use rust_vp_player::Track;
     use std::path::Path;
 
@@ -272,5 +286,14 @@ mod tests {
         assert_eq!(delay_label(-1.0), "-1.0 s");
         assert_eq!(delay_label(0.0), "0.0 s");
         assert_eq!(delay_label(0.01), "0.0 s");
+    }
+
+    #[test]
+    fn play_and_pause_keys_never_do_the_opposite() {
+        assert!(matches!(media_key_action(Key::Play, true), Some(Action::TogglePause)));
+        assert!(media_key_action(Key::Play, false).is_none());
+        assert!(matches!(media_key_action(Key::Pause, false), Some(Action::TogglePause)));
+        assert!(media_key_action(Key::Pause, true).is_none());
+        assert!(matches!(media_key_action(Key::Next, true), Some(Action::Next)));
     }
 }
