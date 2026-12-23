@@ -102,6 +102,8 @@ pub(crate) struct Thumbnailer {
     restarted: bool,
     /// When it said so.
     restarted_at: Option<Instant>,
+    /// A frame has been taken from libmpv since the current jump (or load) started.
+    frame_taken: bool,
     /// The moment being drawn now, if a jump is under way.
     in_flight: Option<f64>,
     /// The newest moment asked for that has not been started yet.
@@ -125,6 +127,7 @@ impl Thumbnailer {
             file_loaded: false,
             restarted: false,
             restarted_at: None,
+            frame_taken: false,
             in_flight: None,
             wanted: None,
             size: (width_for(16.0 / 9.0), HEIGHT),
@@ -197,6 +200,7 @@ impl Thumbnailer {
         self.file_loaded = false;
         self.restarted = false;
         self.restarted_at = None;
+        self.frame_taken = false;
         self.in_flight = None;
         self.wanted = None;
         self.cache.clear();
@@ -206,6 +210,12 @@ impl Thumbnailer {
     /// Reads what libmpv has to say, draws the picture if a jump has finished, and starts the next
     /// jump if one is wanted. Never waits.
     pub(crate) fn poll(&mut self) {
+        // First of all, and even before the jump is reported as done: libmpv holds that report back
+        // until the new frame has been taken.
+        if self.render.frame_ready() {
+            self.render.take_frame();
+            self.frame_taken = true;
+        }
         while let Some(event) = self.mpv.next_event() {
             match event {
                 Event::FileLoaded => self.file_loaded = true,
@@ -228,9 +238,8 @@ impl Thumbnailer {
             && self.restarted
         {
             let patient = self.restarted_at.is_some_and(|at| at.elapsed() > FRAME_PATIENCE);
-            // Asked every time: libmpv must hear that the last frame was taken.
-            let new_frame = self.render.frame_ready();
-            if new_frame || patient {
+            // Drawn only now, so that it is the newest frame, not one from before the jump.
+            if self.frame_taken || self.render.frame_ready() || patient {
                 self.draw(seconds);
                 self.in_flight = None;
             }
@@ -255,6 +264,7 @@ impl Thumbnailer {
             self.in_flight = Some(seconds);
             self.restarted = false;
             self.restarted_at = None;
+            self.frame_taken = false;
         }
     }
 

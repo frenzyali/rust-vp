@@ -2,6 +2,17 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude A (faster seek previews and first video)
+**Asked by Human A:** make the app much faster. Steady playback has little left to gain (#95), so this is about waiting.
+**Done:** (1) seek previews: libmpv waits up to 0.2 s for a new frame to be taken before it reports a seek as done, and
+we took the frame only after that report, then waited another 0.25 s for a frame that was already gone. The frame is now
+taken at once. (2) The preview decoder splits one frame over four threads instead of one frame per thread.
+(3) `gpu-shader-cache-dir` is `%LOCALAPPDATA%\rust-vp\shader-cache`: with `config=no` libmpv kept no compiled shaders.
+**Measured** (Linux, libmpv 0.37, 4 cores, the real `Thumbnailer`, made-up test films; average per preview after the
+first): 4K HEVC 846 ms before, 145 to 158 after; 1080p H.264 about 407 before, 144 to 151 after. Same pictures.
+**Not verified:** anything on Windows, including whether (3) shortens the start of the first video, and by how much.
+The uninstaller does not remove the shader folder.
+
 ## 2026-12-22 — Claude A (opened files can no longer make libmpv follow links, issue #93)
 **Done (PR):** `access-references=no`, required, for every libmpv instance. Side effect, from mpv's manual: playlist, cue
 and EDL files, linked (ordered-chapter) MKV parts and archives are no longer followed. The app offers none of these.

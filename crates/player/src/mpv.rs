@@ -11,7 +11,7 @@
 //! Everything here is meant for the UI thread. libmpv itself is thread-safe, but the two
 //! callbacks below (`wake_callback`) may run on any thread, so they only ask egui to repaint.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
+use std::ffi::{CStr, CString, OsString, c_char, c_int, c_ulong, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
@@ -66,7 +66,10 @@ const THUMBNAIL_OPTIONAL_OPTIONS: &[(&str, &str)] = &[
     ("hwdec", "no"),                  // the software renderer cannot use hardware frames
     ("hr-seek", "no"),                // jump to the nearest key frame: fast, a second off at most
     ("cache", "no"),
-    ("vd-lavc-threads", "2"),         // do not take over the whole CPU for a preview
+    // Four threads share the work on one frame. The default is one frame per thread, which has to
+    // read further frames before it hands over the first: slower for a single picture, more memory.
+    ("vd-lavc-threads", "4"),
+    ("vd-lavc-o", "thread_type=slice"),
     ("vd-lavc-fast", "yes"),
     ("audio-display", "no"),
     ("osc", "no"),
@@ -120,6 +123,7 @@ const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const RENDER_PARAM_FLIP_Y: c_int = 4;
 const RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+const RENDER_PARAM_SKIP_RENDERING: c_int = 13;
 // The software renderer's parameters (drawing into a plain memory buffer).
 const RENDER_PARAM_SW_SIZE: c_int = 17;
 const RENDER_PARAM_SW_FORMAT: c_int = 18;
@@ -398,6 +402,16 @@ pub(crate) fn dll_next_to_exe() -> Result<PathBuf, PlayerError> {
     Ok(dir.join(DLL_NAME))
 }
 
+/// Where libmpv keeps its compiled shaders, given the user's local application data folder.
+/// `None` (no store, as before) if that is unknown or cannot be passed to libmpv.
+fn shader_cache_dir(local_app_data: Option<OsString>) -> Option<String> {
+    let base = PathBuf::from(local_app_data?);
+    if !base.is_absolute() {
+        return None;
+    }
+    base.join("rust-vp").join("shader-cache").into_os_string().into_string().ok()
+}
+
 /// Turns text into a C string; text with a NUL byte in it is refused rather than cut short.
 fn c_string(text: &str) -> Result<CString, PlayerError> {
     CString::new(text)
@@ -448,6 +462,12 @@ impl Mpv {
             ("input-cursor", "no"),
             ("cursor-autohide", "no"),
         ]);
+        // `config=no` also switches off libmpv's store of compiled shaders, so it would compile
+        // them again for the first video after every start. Give it a folder of our own.
+        let shaders = shader_cache_dir(std::env::var_os("LOCALAPPDATA"));
+        if let Some(dir) = &shaders {
+            optional.push(("gpu-shader-cache-dir", dir));
+        }
         let mut mpv = Self::start(dll, repaint, &required, &optional, OBSERVED)?;
         mpv.embedded = true;
         Ok(mpv)
@@ -1022,6 +1042,31 @@ impl RenderContext {
         flags & RENDER_UPDATE_FRAME != 0
     }
 
+    /// Takes the waiting frame without drawing it; the next draw shows it. libmpv waits up to 0.2 s
+    /// for a new frame to be taken before it goes on (and before it says that a seek is done).
+    pub(crate) fn take_frame(&self) {
+        let mut skip: c_int = 1;
+        let mut block: c_int = 0;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_PARAM_SKIP_RENDERING,
+                data: (&raw mut skip).cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&raw mut block).cast(),
+            },
+            RenderParam {
+                kind: 0,
+                data: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: `handle` is a live render context used on its own thread; `params` ends with an
+        // invalid entry and points at values that outlive the call.
+        // The return code is ignored on purpose: nothing is drawn here.
+        let _ = unsafe { (self.render)(self.handle, params.as_mut_ptr()) };
+    }
+
     /// Draws the current frame into the framebuffer `fbo` (an OpenGL framebuffer object id) of the
     /// given size. The GL context must be current. `internal_format` is the OpenGL internal format
     /// of its colour texture.
@@ -1137,6 +1182,16 @@ mod tests {
         let err = Mpv::new(&fake, &egui::Context::default()).err();
         std::fs::remove_file(&fake).expect("remove the fake dll");
         assert!(matches!(err, Some(PlayerError::Mpv(_))), "got {err:?}");
+    }
+
+    #[test]
+    fn the_shader_store_is_a_folder_of_our_own_or_nothing() {
+        let base = std::env::temp_dir();
+        let dir = shader_cache_dir(Some(base.clone().into_os_string())).expect("a folder");
+        assert_eq!(PathBuf::from(dir), base.join("rust-vp").join("shader-cache"));
+        assert_eq!(shader_cache_dir(None), None);
+        assert_eq!(shader_cache_dir(Some(OsString::new())), None);
+        assert_eq!(shader_cache_dir(Some(OsString::from("relative"))), None);
     }
 
     #[test]
