@@ -35,6 +35,12 @@ pub enum Action {
     /// Download the result with this index and load it.
     OnlineUse(usize),
     OnlineClose,
+    /// Switch "Tell me when a new version is out" on or off.
+    ToggleUpdateCheck,
+    /// "Check now" in the Updates menu.
+    CheckForUpdate,
+    OpenReleasePage,
+    DismissUpdate,
     /// Show this subtitle file (loaded from disk).
     LoadSubtitle(PathBuf),
     /// `None` = automatic.

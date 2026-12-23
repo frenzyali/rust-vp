@@ -37,7 +37,8 @@ fn same_path_with(a: &str, b: &str, ignore_case: bool) -> bool {
 
 /// The keys this version knows. Anything else in the file (written by a newer version) is kept.
 const KNOWN_KEYS: &[&str] =
-    &["volume", "muted", "speed", "subtitle_scale", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles", "online_language", "subdl_key"];
+    &["volume", "muted", "speed", "subtitle_scale", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
+        "online_language", "subdl_key", "update_check", "update_checked", "update_latest"];
 
 /// Where one file was left off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +115,12 @@ pub struct Settings {
     pub online_language: String,
     /// The user's own SubDL key for the online search; empty = not given yet.
     pub subdl_key: String,
+    /// "Tell me when a new version is out" (off until the user switches it on).
+    pub update_check: bool,
+    /// When the automatic check last ran (seconds since 1970).
+    pub update_checked: u64,
+    /// The newest release tag GitHub has answered with (such as `v0.2.0`), or empty.
+    pub update_latest: String,
     /// Keys from a newer version of the app, written back unchanged.
     extra: Map<String, Value>,
 }
@@ -134,6 +141,9 @@ impl Default for Settings {
             online_subtitles: false,
             online_language: "EN".to_owned(),
             subdl_key: String::new(),
+            update_check: false,
+            update_checked: 0,
+            update_latest: String::new(),
             extra: Map::new(),
         }
     }
@@ -177,6 +187,14 @@ impl Settings {
                 .filter(|code| (1..=8).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
                 .map_or(defaults.online_language, str::to_owned),
             subdl_key: object.get("subdl_key").and_then(Value::as_str).and_then(crate::online::clean_key).unwrap_or_default(),
+            update_check: object.get("update_check").and_then(Value::as_bool).unwrap_or(false),
+            update_checked: object.get("update_checked").and_then(Value::as_u64).unwrap_or(0),
+            update_latest: object
+                .get("update_latest")
+                .and_then(Value::as_str)
+                .filter(|tag| crate::update::parse_version(tag).is_some())
+                .unwrap_or_default()
+                .to_owned(),
             extra: object.iter().filter(|(k, _)| !KNOWN_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         };
         settings.sanitize();
@@ -197,6 +215,9 @@ impl Settings {
         object.insert("online_subtitles".into(), self.online_subtitles.into());
         object.insert("online_language".into(), self.online_language.clone().into());
         object.insert("subdl_key".into(), self.subdl_key.clone().into());
+        object.insert("update_check".into(), self.update_check.into());
+        object.insert("update_checked".into(), self.update_checked.into());
+        object.insert("update_latest".into(), self.update_latest.clone().into());
         match &self.window {
             Some(window) => object.insert("window".into(), serde_json::to_value(window).unwrap_or(Value::Null)),
             None => object.remove("window"),
