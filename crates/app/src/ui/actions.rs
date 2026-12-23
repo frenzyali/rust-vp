@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::media_keys::Key;
+use super::sleep::SleepChoice;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -53,6 +54,9 @@ pub enum Action {
     ClearHistory,
     ToggleShuffle,
     CycleRepeat,
+    /// Turn "play the next file in the folder" on or off.
+    ToggleNextInFolder,
+    SetSleep(SleepChoice),
     TogglePlaylistPanel,
     TogglePause,
     Stop,

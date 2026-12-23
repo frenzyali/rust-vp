@@ -37,7 +37,7 @@ fn same_path_with(a: &str, b: &str, ignore_case: bool) -> bool {
 
 /// The keys this version knows. Anything else in the file (written by a newer version) is kept.
 const KNOWN_KEYS: &[&str] =
-    &["volume", "muted", "speed", "subtitle_scale", "shuffle", "repeat", "recent", "resume", "window", "online_subtitles", "online_language", "subdl_key"];
+    &["volume", "muted", "speed", "subtitle_scale", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles", "online_language", "subdl_key"];
 
 /// Where one file was left off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +100,8 @@ pub struct Settings {
     pub subtitle_scale: f64,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// A file opened on its own is followed by the next one of its folder.
+    pub next_in_folder: bool,
     /// Most recent first.
     pub recent: Vec<String>,
     /// Most recently updated first.
@@ -125,6 +127,7 @@ impl Default for Settings {
             subtitle_scale: 1.0,
             shuffle: false,
             repeat: Repeat::Off,
+            next_in_folder: true,
             recent: Vec::new(),
             resume: Vec::new(),
             window: None,
@@ -152,6 +155,7 @@ impl Settings {
                 .get("repeat")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or(defaults.repeat),
+            next_in_folder: object.get("next_in_folder").and_then(Value::as_bool).unwrap_or(defaults.next_in_folder),
             recent: object
                 .get("recent")
                 .and_then(Value::as_array)
@@ -187,6 +191,7 @@ impl Settings {
         object.insert("subtitle_scale".into(), self.subtitle_scale.into());
         object.insert("shuffle".into(), self.shuffle.into());
         object.insert("repeat".into(), serde_json::to_value(self.repeat).unwrap_or(Value::Null));
+        object.insert("next_in_folder".into(), self.next_in_folder.into());
         object.insert("recent".into(), self.recent.iter().cloned().map(Value::from).collect());
         object.insert("resume".into(), serde_json::to_value(&self.resume).unwrap_or(Value::Null));
         object.insert("online_subtitles".into(), self.online_subtitles.into());
@@ -551,7 +556,7 @@ mod tests {
     fn settings_survive_a_save_and_load() {
         let dir = temp_dir("roundtrip");
         let file = dir.join("settings.json");
-        let mut s = Settings { volume: 80.0, muted: true, speed: 1.5, subtitle_scale: 1.3, shuffle: true, repeat: Repeat::All, ..Settings::default() };
+        let mut s = Settings { volume: 80.0, muted: true, speed: 1.5, subtitle_scale: 1.3, shuffle: true, repeat: Repeat::All, next_in_folder: false, ..Settings::default() };
         s.add_recent("C:\\Videos\\a b.mkv");
         s.record_position("C:\\Videos\\a b.mkv", 99.5, 1000.0);
         s.record_subtitle_delay("C:\\Videos\\a b.mkv", -0.7);
