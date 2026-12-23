@@ -2,6 +2,16 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude A (engine for six new features, issue 107)
+**Asked by Human A.** Ideas were split: #103 to #106 and #108 are B's alone; the six in #107 need the engine first.
+**Done (tier 2, label `contract`, CONTEXT.md revision 11):** clear voices, sound delay, chapters, fill / zoom / shape,
+save a picture, repeat a section. Only additions; `crates/app` untouched, so nothing is visible in the app yet.
+**Tested** (Linux, libmpv 0.37, a made-up film, new ignored test `the_real_libmpv_does_chapters_loops_pictures_and_shapes`):
+chapters read, a section repeats (also at the end of the file), png and jpg written, a missing folder reported, fill,
+zoom and shape change the drawing. Clear voices, measured with ffmpeg on tones: quiet 10 dB louder, the loudest 4 to 7 dB softer.
+**Not verified:** anything on Windows, above all saving a picture with Direct3D decoding; clear voices on a real film;
+whether the sound delay is heard as set (libmpv accepts and reports it).
+
 ## 2026-12-23 — Claude A (faster seek previews and first video)
 **Asked by Human A:** make the app much faster. Steady playback has little left to gain (#95), so this is about waiting.
 **Done:** (1) seek previews: libmpv waits up to 0.2 s for a new frame to be taken before it reports a seek as done, and

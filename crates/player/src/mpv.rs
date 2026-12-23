@@ -11,6 +11,7 @@
 //! Everything here is meant for the UI thread. libmpv itself is thread-safe, but the two
 //! callbacks below (`wake_callback`) may run on any thread, so they only ask egui to repaint.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsString, c_char, c_int, c_ulong, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 use libloading::Library;
 
-use crate::PlayerError;
+use crate::{Chapter, PlayerError};
 
 /// File name of libmpv, looked up in the program's own folder only.
 pub(crate) const DLL_NAME: &str = "libmpv-2.dll";
@@ -144,12 +145,15 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("speed", FORMAT_DOUBLE),
     ("sub-delay", FORMAT_DOUBLE),
     ("sub-scale", FORMAT_DOUBLE),
+    ("audio-delay", FORMAT_DOUBLE),
     ("path", FORMAT_STRING),
     ("dwidth", FORMAT_INT64),
     ("dheight", FORMAT_INT64),
     ("eof-reached", FORMAT_FLAG),
     // The audio, video and subtitle tracks of the file, as a tree (`MPV_FORMAT_NODE`).
     ("track-list", FORMAT_NODE),
+    // The file's chapters, as the same kind of tree.
+    ("chapter-list", FORMAT_NODE),
     // Which hardware decoder is in use ("no" or empty when none).
     ("hwdec-current", FORMAT_STRING),
 ];
@@ -197,6 +201,7 @@ union RawNodeValue {
     string: *mut c_char,
     flag: c_int,
     int64: i64,
+    double: f64,
     list: *mut RawNodeList,
 }
 
@@ -362,6 +367,8 @@ pub(crate) enum Value {
     Text(String),
     /// The tracks of the loaded file (the `track-list` property).
     Tracks(Vec<TrackInfo>),
+    /// The chapters of the loaded file (the `chapter-list` property).
+    Chapters(Vec<Chapter>),
 }
 
 /// The events the player cares about, copied out of libmpv's memory.
@@ -480,6 +487,13 @@ impl Mpv {
         repaint: &egui::Context,
     ) -> Result<Self, PlayerError> {
         Self::start(dll, repaint, THUMBNAIL_REQUIRED_OPTIONS, THUMBNAIL_OPTIONAL_OPTIONS, &[])
+    }
+
+    /// An instance for tests against the real libmpv: like the main one, with extra options.
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(dll: &Path, extra: &[(&str, &str)]) -> Result<Self, PlayerError> {
+        let required = [REQUIRED_OPTIONS, extra].concat();
+        Self::start(dll, &egui::Context::default(), &required, OPTIONAL_OPTIONS, OBSERVED)
     }
 
     /// The shared start-up of both kinds of instance.
@@ -811,6 +825,10 @@ unsafe fn property_event(raw: &RawEvent) -> Option<Event> {
                 // until the next wait_event call.
                 Value::Tracks(unsafe { parse_track_list(&*(property.data as *const RawNode)) })
             }
+            FORMAT_NODE if name == "chapter-list" => {
+                // SAFETY: as for "track-list".
+                Value::Chapters(unsafe { parse_chapter_list(&*(property.data as *const RawNode)) })
+            }
             _ => Value::None,
         }
     };
@@ -823,29 +841,74 @@ unsafe fn property_event(raw: &RawEvent) -> Option<Event> {
 /// # Safety
 /// `node` and everything it points to must be valid, as for a node libmpv has just handed over.
 unsafe fn parse_track_list(node: &RawNode) -> Vec<TrackInfo> {
-    let mut tracks = Vec::new();
+    // SAFETY: valid per this function's contract.
+    let entries = unsafe { node_items(node) };
+    // SAFETY: the entries are nodes of the same tree.
+    entries.iter().filter_map(|entry| unsafe { parse_track(entry) }).collect()
+}
+
+/// Reads libmpv's `chapter-list` (an array of maps) in the same way.
+///
+/// # Safety
+/// As for [`parse_track_list`].
+unsafe fn parse_chapter_list(node: &RawNode) -> Vec<Chapter> {
+    // SAFETY: valid per this function's contract.
+    let entries = unsafe { node_items(node) };
+    // SAFETY: the entries are nodes of the same tree.
+    entries.iter().filter_map(|entry| unsafe { parse_chapter(entry) }).collect()
+}
+
+/// The items of an array node; empty if it is not an array.
+///
+/// # Safety
+/// As for [`parse_track_list`]. The result must not outlive the tree.
+unsafe fn node_items(node: &RawNode) -> &[RawNode] {
     if node.format != FORMAT_NODE_ARRAY {
-        return tracks;
+        return &[];
     }
     // SAFETY: the format says the union holds a list pointer.
     let list = unsafe { node.value.list };
     if list.is_null() {
-        return tracks;
+        return &[];
     }
     // SAFETY: non-null, and valid per this function's contract.
     let list = unsafe { &*list };
-    if list.values.is_null() {
-        return tracks;
+    let count = usize::try_from(list.num).unwrap_or(0);
+    if list.values.is_null() || count == 0 {
+        return &[];
     }
-    for index in 0..usize::try_from(list.num).unwrap_or(0) {
-        // SAFETY: `values` holds `num` nodes.
-        let entry = unsafe { &*list.values.add(index) };
-        // SAFETY: valid per this function's contract.
-        if let Some(track) = unsafe { parse_track(entry) } {
-            tracks.push(track);
+    // SAFETY: `values` is non-null and holds `num` nodes.
+    unsafe { std::slice::from_raw_parts(list.values, count) }
+}
+
+/// The keys and values of a map node; empty if it is not a map.
+///
+/// # Safety
+/// As for [`parse_track_list`]. The result must not outlive the tree.
+unsafe fn node_fields(node: &RawNode) -> Vec<(Cow<'_, str>, &RawNode)> {
+    let mut fields = Vec::new();
+    if node.format != FORMAT_NODE_MAP {
+        return fields;
+    }
+    // SAFETY: the format says the union holds a list pointer.
+    let map = unsafe { node.value.list };
+    if map.is_null() {
+        return fields;
+    }
+    // SAFETY: non-null, and valid per this function's contract.
+    let map = unsafe { &*map };
+    if map.values.is_null() || map.keys.is_null() {
+        return fields;
+    }
+    for index in 0..usize::try_from(map.num).unwrap_or(0) {
+        // SAFETY: `keys` and `values` both hold `num` items.
+        let (key, value) = unsafe { (*map.keys.add(index), &*map.values.add(index)) };
+        if !key.is_null() {
+            // SAFETY: a non-null key is a NUL-terminated string.
+            fields.push((unsafe { CStr::from_ptr(key) }.to_string_lossy(), value));
         }
     }
-    tracks
+    fields
 }
 
 /// Reads one map of `track-list`. Returns `None` if it has no id or no type.
@@ -853,31 +916,12 @@ unsafe fn parse_track_list(node: &RawNode) -> Vec<TrackInfo> {
 /// # Safety
 /// As for [`parse_track_list`].
 unsafe fn parse_track(entry: &RawNode) -> Option<TrackInfo> {
-    if entry.format != FORMAT_NODE_MAP {
-        return None;
-    }
-    // SAFETY: the format says the union holds a list pointer.
-    let map = unsafe { entry.value.list };
-    if map.is_null() {
-        return None;
-    }
-    // SAFETY: non-null, and valid per this function's contract.
-    let map = unsafe { &*map };
-    if map.values.is_null() || map.keys.is_null() {
-        return None;
-    }
     let (mut id, mut kind, mut lang, mut title, mut codec, mut selected) =
         (None, None, None, None, None, false);
-    for index in 0..usize::try_from(map.num).unwrap_or(0) {
-        // SAFETY: `keys` and `values` both hold `num` items.
-        let (key, value) = unsafe { (*map.keys.add(index), &*map.values.add(index)) };
-        if key.is_null() {
-            continue;
-        }
-        // SAFETY: a non-null key is a NUL-terminated string.
-        let key = unsafe { CStr::from_ptr(key) }.to_string_lossy();
-        // SAFETY (each `node_*` call below): `value` is a node of the same tree, valid per this
-        // function's contract; the helpers check its `format` before reading any union member.
+    // SAFETY: valid per this function's contract.
+    for (key, value) in unsafe { node_fields(entry) } {
+        // Each `node_*` call below: `value` is a node of the same tree, valid per this function's
+        // contract; the helpers check its `format` before reading any union member.
         match &*key {
             // SAFETY: `value` is a node of the same tree (see above).
             "id" => id = unsafe { node_int(value) },
@@ -901,6 +945,29 @@ unsafe fn parse_track(entry: &RawNode) -> Option<TrackInfo> {
         title,
         codec,
         selected,
+    })
+}
+
+/// Reads one map of `chapter-list`. Returns `None` if it has no usable start time.
+///
+/// # Safety
+/// As for [`parse_track_list`].
+unsafe fn parse_chapter(entry: &RawNode) -> Option<Chapter> {
+    let (mut title, mut start) = (None, None);
+    // SAFETY: valid per this function's contract.
+    for (key, value) in unsafe { node_fields(entry) } {
+        match &*key {
+            // SAFETY: `value` is a node of the same tree, valid per this function's contract.
+            "title" => title = unsafe { node_text(value) },
+            // SAFETY: as for "title".
+            "time" => start = unsafe { node_double(value) },
+            _ => {}
+        }
+    }
+    let start = start.filter(|seconds| seconds.is_finite())?;
+    Some(Chapter {
+        title: title.filter(|title| !title.is_empty()),
+        start: start.max(0.0),
     })
 }
 
@@ -930,6 +997,19 @@ unsafe fn node_int(node: &RawNode) -> Option<i64> {
         // SAFETY: the format says the union holds an integer. (An `if`, not `then_some`: that
         // would read the member even when the node holds something else.)
         Some(unsafe { node.value.int64 })
+    } else {
+        None
+    }
+}
+
+/// The number of a floating-point node, if it is one.
+///
+/// # Safety
+/// As for [`parse_track_list`].
+unsafe fn node_double(node: &RawNode) -> Option<f64> {
+    if node.format == FORMAT_DOUBLE {
+        // SAFETY: the format says the union holds a double.
+        Some(unsafe { node.value.double })
     } else {
         None
     }
@@ -1255,10 +1335,41 @@ mod tests {
     }
 
     #[test]
-    fn a_node_that_is_not_a_list_gives_no_tracks() {
+    fn a_chapter_node_is_read_and_one_without_a_time_is_skipped() {
+        let (title, time) = (c"title", c"time");
+        let mut keys = [title.as_ptr().cast_mut(), time.as_ptr().cast_mut()];
+        let name = c"Opening";
+        let mut values = [
+            RawNode { value: RawNodeValue { string: name.as_ptr().cast_mut() }, format: FORMAT_STRING },
+            RawNode { value: RawNodeValue { double: 12.5 }, format: FORMAT_DOUBLE },
+        ];
+        let mut map = RawNodeList {
+            num: 2,
+            values: values.as_mut_ptr(),
+            keys: keys.as_mut_ptr(),
+        };
+        let entry = RawNode { value: RawNodeValue { list: &raw mut map }, format: FORMAT_NODE_MAP };
+        // SAFETY: `entry` and everything it points to is alive and well-formed, as built above.
+        let chapter = unsafe { parse_chapter(&entry) };
+        assert_eq!(chapter, Some(Chapter { title: Some("Opening".to_owned()), start: 12.5 }));
+
+        let mut untimed = RawNodeList {
+            num: 1,
+            values: values.as_mut_ptr(),
+            keys: keys.as_mut_ptr(),
+        };
+        let entry = RawNode { value: RawNodeValue { list: &raw mut untimed }, format: FORMAT_NODE_MAP };
+        // SAFETY: as above.
+        assert_eq!(unsafe { parse_chapter(&entry) }, None);
+    }
+
+    #[test]
+    fn a_node_that_is_not_a_list_gives_no_tracks_or_chapters() {
         let node = RawNode { value: RawNodeValue { flag: 1 }, format: FORMAT_FLAG };
         // SAFETY: a plain flag node, as libmpv would hand over.
         assert!(unsafe { parse_track_list(&node) }.is_empty());
+        // SAFETY: as above.
+        assert!(unsafe { parse_chapter_list(&node) }.is_empty());
     }
 
     #[test]

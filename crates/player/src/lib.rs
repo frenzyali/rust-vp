@@ -58,12 +58,39 @@ pub const SUBTITLE_SCALE_MIN: f64 = 0.3;
 /// Largest accepted subtitle size factor (1.0 = normal).
 pub const SUBTITLE_SCALE_MAX: f64 = 3.0;
 
+/// Largest accepted sound shift, in seconds, either way (see [`Player::set_audio_delay`]).
+pub const AUDIO_DELAY_MAX: f64 = 10.0;
+/// Largest accepted zoom factor (1.0 = the whole picture); see [`Player::set_zoom`].
+pub const ZOOM_MAX: f64 = 3.0;
+/// Shortest section [`Player::set_loop`] accepts, in seconds.
+pub const LOOP_MIN: f64 = 0.5;
+
+/// The sound filter behind [`Player::set_clear_voices`]: sound above -24 dB is turned down to a
+/// quarter of its excess, then everything is raised by 10 dB, and a limiter catches the peaks. The
+/// loudest channel counts: in surround sound speech is often in one of six, and an average misses it.
+const CLEAR_VOICES_FILTER: &str = "lavfi=[acompressor=threshold=0.063:ratio=4:attack=20:release=300:makeup=3.16:link=maximum,alimiter=limit=0.95:level=disabled]";
+
 /// The request id of the `loadfile` command, so that its answer can be told apart from the
 /// answers to seeks and the like.
 const OPEN_REQUEST: u64 = 1;
 
 /// The request id of the `sub-add` command, for the same reason.
 const SUBTITLE_REQUEST: u64 = 2;
+
+/// The request id of the command that switches the clear-voices filter on.
+const VOICES_REQUEST: u64 = 3;
+
+/// Request ids from here on belong to saved pictures, one id for each.
+const FIRST_PICTURE_REQUEST: u64 = 1000;
+
+/// One chapter of the loaded file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    /// The chapter's title, if the file has one.
+    pub title: Option<String>,
+    /// Where it starts, in seconds. Pass it to [`Player::seek_to`] to jump there.
+    pub start: f64,
+}
 
 /// One audio or subtitle track of the loaded file.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +146,18 @@ pub struct PlaybackState {
     /// Subtitle text size factor, `0.3..=3.0`; `1.0` is normal. It scales text subtitles (such as
     /// `.srt`), not picture-based ones (such as DVD or Blu-ray subtitles).
     pub subtitle_scale: f64,
+    /// Sound shift in seconds (positive = later), `-10.0..=10.0`; `0.0` by default.
+    pub audio_delay: f64,
+    /// Whether quiet speech is lifted and loud scenes are softened.
+    pub clear_voices: bool,
+    /// Whether the picture is cropped to fill the window.
+    pub fill: bool,
+    /// Zoom into the middle of the picture, `1.0..=3.0`; `1.0` shows all of it.
+    pub zoom: f64,
+    /// The forced picture shape (width divided by height); `None` = as the file says.
+    pub aspect: Option<f64>,
+    /// The section being repeated, as start and end in seconds.
+    pub loop_range: Option<(f64, f64)>,
 }
 
 impl Default for PlaybackState {
@@ -134,6 +173,12 @@ impl Default for PlaybackState {
             video_size: None,
             subtitle_delay: 0.0,
             subtitle_scale: 1.0,
+            audio_delay: 0.0,
+            clear_voices: false,
+            fill: false,
+            zoom: 1.0,
+            aspect: None,
+            loop_range: None,
         }
     }
 }
@@ -234,6 +279,8 @@ struct Cache {
     seek_hold_until: Option<Instant>,
     /// Every track of the loaded file (audio, video and subtitles).
     tracks: Vec<mpv::TrackInfo>,
+    /// The chapters of the loaded file, in order.
+    chapters: Vec<Chapter>,
     /// The hardware decoder libmpv is using, if any.
     hardware_decoder: Option<String>,
 }
@@ -247,6 +294,7 @@ impl Cache {
             eof_reported: false,
             seek_hold_until: None,
             tracks: Vec::new(),
+            chapters: Vec::new(),
             hardware_decoder: None,
         }
     }
@@ -310,6 +358,11 @@ impl Cache {
             ("sub-scale", Value::Double(v)) => {
                 self.state.subtitle_scale = v.clamp(SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
             }
+            ("audio-delay", Value::Double(v)) => {
+                self.state.audio_delay = v.clamp(-AUDIO_DELAY_MAX, AUDIO_DELAY_MAX);
+            }
+            ("chapter-list", Value::Chapters(chapters)) => self.chapters = chapters,
+            ("chapter-list", _) => self.chapters.clear(),
             ("path", Value::Text(path)) => self.state.file = Some(PathBuf::from(path)),
             ("path", _) => self.state.file = None,
             ("dwidth", Value::Int(v)) => self.set_display_size(Some(v), None),
@@ -367,6 +420,8 @@ impl Cache {
         self.state.position = 0.0;
         self.state.duration = 0.0;
         self.state.video_size = None;
+        self.state.loop_range = None;
+        self.chapters.clear();
         self.display_width = 0;
         self.display_height = 0;
         self.seek_hold_until = None;
@@ -400,6 +455,12 @@ pub struct Player {
     last_opened: Option<String>,
     /// The same for the last subtitle file.
     last_subtitle: Option<String>,
+    /// Pictures being written: request id and file.
+    saving: Vec<(u64, PathBuf)>,
+    /// The request id for the next picture.
+    next_picture: u64,
+    /// The last picture written, until the UI has taken note of it.
+    saved_picture: Option<PathBuf>,
     // Raw pointers are neither `Send` nor `Sync`, which pins the player to the UI thread.
     _ui_thread_only: PhantomData<*const ()>,
 }
@@ -452,6 +513,9 @@ impl Player {
             pending: Vec::new(),
             last_opened: None,
             last_subtitle: None,
+            saving: Vec::new(),
+            next_picture: FIRST_PICTURE_REQUEST,
+            saved_picture: None,
             _ui_thread_only: PhantomData,
         }
     }
@@ -495,6 +559,8 @@ impl Player {
         if result.is_ok() {
             // Remembered only to name the file if playing it fails later.
             self.last_opened = file_name_of(path);
+            // The section to repeat belongs to the old file; libmpv would keep it.
+            self.set_loop(None);
         }
         result
     }
@@ -524,6 +590,7 @@ impl Player {
     pub fn stop(&mut self) {
         // `paused` is left alone on purpose: libmpv's `pause` property does not change on `stop`,
         // and `state()` already reads `true` while no file is loaded.
+        self.set_loop(None);
         self.cache.clear_file();
         self.send(|mpv| mpv.command_async(0, &["stop"]));
     }
@@ -605,6 +672,142 @@ impl Player {
             let factor = factor.clamp(SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
             self.cache.state.subtitle_scale = factor;
             self.send(|mpv| mpv.set_double("sub-scale", factor));
+        }
+    }
+
+    /// Shifts the sound in time, for files where it does not match the picture: positive plays it
+    /// later, negative earlier. In seconds; clamped to `-10.0..=10.0`. It stays as set until changed
+    /// (it is not reset by a new file).
+    pub fn set_audio_delay(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            let seconds = seconds.clamp(-AUDIO_DELAY_MAX, AUDIO_DELAY_MAX);
+            self.cache.state.audio_delay = seconds;
+            self.send(|mpv| mpv.set_double("audio-delay", seconds));
+        }
+    }
+
+    /// Lifts quiet speech and softens loud scenes (`true`), or plays the sound as it is (`false`).
+    /// It stays as set until changed, also for the next files. If the sound filter cannot be
+    /// started, a [`PlayerEvent::Error`] follows and the state reads `false` again.
+    pub fn set_clear_voices(&mut self, on: bool) {
+        self.cache.state.clear_voices = on;
+        let (request, filter) = if on { (VOICES_REQUEST, CLEAR_VOICES_FILTER) } else { (0, "") };
+        self.send(|mpv| mpv.command_async(request, &["af", "set", filter]));
+    }
+
+    /// Crops the picture so that it fills the window without black bars (`true`), or shows all of
+    /// it (`false`). Bars that are part of the picture itself need [`Player::set_zoom`]. It stays as
+    /// set until changed.
+    pub fn set_fill(&mut self, fill: bool) {
+        self.cache.state.fill = fill;
+        self.send(|mpv| mpv.set_double("panscan", if fill { 1.0 } else { 0.0 }));
+    }
+
+    /// Zooms into the middle of the picture; `1.0` shows all of it, clamped to `1.0..=3.0`. It stays
+    /// as set until changed.
+    pub fn set_zoom(&mut self, factor: f64) {
+        if factor.is_finite() {
+            let factor = factor.clamp(1.0, ZOOM_MAX);
+            self.cache.state.zoom = factor;
+            // libmpv wants the power of two.
+            self.send(|mpv| mpv.set_double("video-zoom", factor.log2()));
+        }
+    }
+
+    /// Forces the shape of the picture (width divided by height, such as `16.0 / 9.0`); clamped to
+    /// `0.5..=4.0`. `None` goes back to what the file says. It stays as set until changed.
+    pub fn set_aspect(&mut self, ratio: Option<f64>) {
+        if ratio.is_some_and(|ratio| !ratio.is_finite()) {
+            return;
+        }
+        let ratio = ratio.map(|ratio| ratio.clamp(0.5, 4.0));
+        self.cache.state.aspect = ratio;
+        let value = ratio.map_or_else(|| "no".to_owned(), |ratio| ratio.to_string());
+        self.send(|mpv| mpv.command_async(0, &["set", "video-aspect-override", value.as_str()]));
+    }
+
+    /// The loaded file's chapters, in order; empty if it has none or nothing is loaded. Cheap: read
+    /// it on every frame.
+    pub fn chapters(&self) -> &[Chapter] {
+        &self.cache.chapters
+    }
+
+    /// Repeats the section between two moments (in seconds) until `None` is set, another file is
+    /// opened, or playback is stopped. The two may be given in either order. A section shorter than
+    /// half a second is ignored. Playback jumps back when it reaches the end of the section; if it
+    /// is already past it, nothing happens until the user seeks back.
+    pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
+        let range = match range {
+            None => None,
+            Some((a, b)) if a.is_finite() && b.is_finite() => {
+                let (a, b) = (self.clamp_position(a), self.clamp_position(b));
+                let (start, end) = (a.min(b), a.max(b));
+                if end - start < LOOP_MIN {
+                    return;
+                }
+                Some((start, end))
+            }
+            Some(_) => return,
+        };
+        if range.is_none() && self.cache.state.loop_range.is_none() {
+            return;
+        }
+        self.cache.state.loop_range = range;
+        // Off first, so that an old end never meets a new start.
+        self.send(|mpv| mpv.command_async(0, &["set", "ab-loop-b", "no"]));
+        let (start, end) = match range {
+            Some((start, end)) => (start.to_string(), end.to_string()),
+            None => ("no".to_owned(), "no".to_owned()),
+        };
+        self.send(|mpv| mpv.command_async(0, &["set", "ab-loop-a", start.as_str()]));
+        self.send(|mpv| mpv.command_async(0, &["set", "ab-loop-b", end.as_str()]));
+    }
+
+    /// Saves the current frame, in the video's own size and without subtitles, as a `.png` or
+    /// `.jpg` file (the ending of `path` decides). **A file that is already there is replaced.**
+    /// Returns as soon as the request is queued: [`Player::take_saved_picture`] says when the file
+    /// is written, and a failure arrives as a [`PlayerEvent::Error`].
+    pub fn save_picture(&mut self, path: &Path) -> Result<(), PlayerError> {
+        let known = path.extension().and_then(|ending| ending.to_str()).is_some_and(|ending| {
+            ["png", "jpg", "jpeg"].iter().any(|known| ending.eq_ignore_ascii_case(known))
+        });
+        if !known {
+            return Err(PlayerError::Mpv("a picture can only be saved as .png or .jpg".to_owned()));
+        }
+        let Some(mpv) = &self.mpv else {
+            return Err(PlayerError::Mpv("no player engine is running".to_owned()));
+        };
+        let Some(text) = path.to_str() else {
+            return Err(PlayerError::Mpv(format!(
+                "the file name cannot be passed to the player: {}",
+                path.display()
+            )));
+        };
+        let request = self.next_picture;
+        mpv.command_async(request, &["screenshot-to-file", text, "video"])?;
+        self.next_picture += 1;
+        self.saving.push((request, path.to_path_buf()));
+        Ok(())
+    }
+
+    /// The picture that [`Player::save_picture`] has finished writing, once: the next call gives
+    /// `None` until another one is done. Ask after [`Player::poll_events`].
+    pub fn take_saved_picture(&mut self) -> Option<PathBuf> {
+        self.saved_picture.take()
+    }
+
+    /// Takes note of the answer to a picture request.
+    fn picture_answered(&mut self, request: u64, error: c_int, out: &mut Vec<PlayerEvent>) {
+        let Some(index) = self.saving.iter().position(|(id, _)| *id == request) else {
+            return;
+        };
+        let (_, path) = self.saving.remove(index);
+        if error < 0 {
+            out.push(PlayerEvent::Error(format!(
+                "The picture could not be saved. There may be nothing to save, or the folder may be read-only. (error {error})"
+            )));
+        } else {
+            self.saved_picture = Some(path);
         }
     }
 
@@ -767,7 +970,9 @@ impl Player {
                     }
                 }
                 mpv::Event::CommandReply { userdata, error } => {
-                    if error < 0 {
+                    if userdata >= FIRST_PICTURE_REQUEST {
+                        self.picture_answered(userdata, error, &mut out);
+                    } else if error < 0 {
                         match userdata {
                             OPEN_REQUEST => out.push(PlayerEvent::Error(friendly_play_error(
                                 error,
@@ -777,6 +982,12 @@ impl Player {
                             SUBTITLE_REQUEST => out.push(PlayerEvent::Error(
                                 friendly_subtitle_error(error, self.last_subtitle.as_deref()),
                             )),
+                            VOICES_REQUEST => {
+                                self.cache.state.clear_voices = false;
+                                out.push(PlayerEvent::Error(format!(
+                                    "Clear voices could not be switched on. (error {error})"
+                                )));
+                            }
                             _ => {}
                         }
                     }
@@ -1104,6 +1315,77 @@ mod tests {
     }
 
     #[test]
+    fn sound_and_picture_settings_clamp_ignore_nonsense_and_show_at_once() {
+        let mut p = Player::with_defaults();
+        p.set_audio_delay(-0.25);
+        assert_eq!(p.state().audio_delay, -0.25);
+        p.set_audio_delay(99.0);
+        assert_eq!(p.state().audio_delay, AUDIO_DELAY_MAX);
+        p.set_audio_delay(f64::NAN);
+        assert_eq!(p.state().audio_delay, AUDIO_DELAY_MAX, "nonsense changes nothing");
+
+        p.set_zoom(1.33);
+        assert_eq!(p.state().zoom, 1.33);
+        p.set_zoom(0.0);
+        assert_eq!(p.state().zoom, 1.0);
+        p.set_zoom(f64::INFINITY);
+        assert_eq!(p.state().zoom, 1.0, "nonsense changes nothing");
+
+        p.set_aspect(Some(100.0));
+        assert_eq!(p.state().aspect, Some(4.0));
+        p.set_aspect(Some(f64::NAN));
+        assert_eq!(p.state().aspect, Some(4.0), "nonsense changes nothing");
+        p.set_aspect(None);
+        assert_eq!(p.state().aspect, None);
+
+        p.set_fill(true);
+        p.set_clear_voices(true);
+        assert!(p.state().fill && p.state().clear_voices);
+    }
+
+    #[test]
+    fn a_section_to_repeat_is_put_in_order_kept_inside_the_file_and_forgotten_on_stop() {
+        let mut p = Player::with_defaults();
+        p.cache.state.file = Some(PathBuf::from("movie.mkv"));
+        p.cache.state.duration = 100.0;
+        p.set_loop(Some((40.0, 20.0)));
+        assert_eq!(p.state().loop_range, Some((20.0, 40.0)));
+        p.set_loop(Some((90.0, 500.0)));
+        assert_eq!(p.state().loop_range, Some((90.0, 100.0)));
+        p.set_loop(Some((10.0, 10.1)));
+        p.set_loop(Some((f64::NAN, 10.0)));
+        assert_eq!(p.state().loop_range, Some((90.0, 100.0)), "too short or nonsense: ignored");
+        p.stop();
+        assert_eq!(p.state().loop_range, None);
+    }
+
+    #[test]
+    fn chapters_follow_the_file() {
+        let mut p = Player::with_defaults();
+        let mut out = Vec::new();
+        let list = vec![Chapter { title: None, start: 0.0 }, Chapter { title: Some("End".to_owned()), start: 60.0 }];
+        p.cache.apply_property("chapter-list", Value::Chapters(list.clone()), &mut out);
+        assert_eq!(p.chapters(), list);
+        p.cache.apply_property("chapter-list", Value::None, &mut out);
+        assert!(p.chapters().is_empty());
+    }
+
+    #[test]
+    fn a_saved_picture_is_reported_once_and_a_failure_is_an_error() {
+        let mut p = Player::with_defaults();
+        let mut out = Vec::new();
+        assert!(p.save_picture(Path::new("a.gif")).is_err_and(|e| e.to_string().contains(".png")));
+        p.saving = vec![(1000, PathBuf::from("a.png")), (1001, PathBuf::from("b.png"))];
+        p.picture_answered(1001, 0, &mut out);
+        assert_eq!(p.take_saved_picture(), Some(PathBuf::from("b.png")));
+        assert_eq!(p.take_saved_picture(), None);
+        assert!(out.is_empty());
+        p.picture_answered(1000, -12, &mut out);
+        assert!(matches!(&out[..], [PlayerEvent::Error(text)] if text.contains("could not be saved")));
+        assert!(p.saving.is_empty() && p.take_saved_picture().is_none());
+    }
+
+    #[test]
     fn stubs_fail_with_readable_errors() {
         let mut p = Player::with_defaults();
         let err = p.open(Path::new("movie.mkv")).unwrap_err();
@@ -1191,5 +1473,142 @@ mod tests {
         cache.apply_property("eof-reached", Value::Flag(true), &mut out);
         cache.report_end_of_file(&mut out);
         assert_eq!(out, vec![PlayerEvent::EndOfFile]);
+    }
+
+    /// A player on the real libmpv, without a window: the picture goes nowhere until a render
+    /// context draws it, and the sound goes to `sound` as raw samples.
+    fn real_player(sound: &Path) -> (mpv::RenderContext, Player) {
+        let dll = std::env::var_os("RUST_VP_TEST_LIBMPV").expect("RUST_VP_TEST_LIBMPV is set");
+        let sound = sound.to_str().expect("a plain path");
+        let extra = [("ao", "pcm"), ("ao-pcm-file", sound), ("ao-pcm-waveheader", "no")];
+        let mpv = mpv::Mpv::new_for_tests(Path::new(&dll), &extra).expect("libmpv starts");
+        let render = mpv.create_sw_render_context(egui::Context::default()).expect("a render context");
+        (render, Player { mpv: Some(mpv), ..Player::with_defaults() })
+    }
+
+    /// Runs the player until `done` says so; every error it reports fails the test.
+    fn run_until(render: &mpv::RenderContext, p: &mut Player, what: &str, mut done: impl FnMut(&mut Player, &[PlayerEvent]) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if render.frame_ready() {
+                render.take_frame();
+            }
+            let events = p.poll_events();
+            assert!(!events.iter().any(|e| matches!(e, PlayerEvent::Error(_))), "{what}: {events:?}");
+            if done(p, &events) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("timed out: {what}; {:?}", p.state());
+    }
+
+    fn picture(render: &mpv::RenderContext) -> Vec<u32> {
+        let mut pixels = vec![0u32; 320 * 320];
+        assert!(render.render_sw(320, 320, &mut pixels));
+        pixels
+    }
+
+    /// How many rows of a 320 x 320 drawing are not black in the middle.
+    fn lit_rows(pixels: &[u32]) -> usize {
+        (0..320).filter(|row| pixels[row * 320 + 160] & 0x00ff_ffff != 0).count()
+    }
+
+    /// Needs the real libmpv and a test film: `RUST_VP_TEST_LIBMPV` and `RUST_VP_TEST_FILM` (16:9, at
+    /// least 20 s, light all over, chapters at 0, 5 and 10 s, the second one called `Two`).
+    #[test]
+    #[ignore = "needs libmpv and a test film; see the comment"]
+    fn the_real_libmpv_does_chapters_loops_pictures_and_shapes() {
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let dir = std::env::temp_dir().join(format!("rust-vp-real-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let (render, mut p) = real_player(&dir.join("sound.raw"));
+        p.open(&film).expect("queued");
+        run_until(&render, &mut p, "load", |p, _| p.chapters().len() == 3 && p.state().video_size.is_some());
+        assert_eq!(p.chapters()[1], Chapter { title: Some("Two".to_owned()), start: 5.0 });
+
+        // Settings that libmpv must accept while playing.
+        p.set_clear_voices(true);
+        p.set_audio_delay(0.5);
+        run_until(&render, &mut p, "play on", |p, _| p.state().position > 0.5);
+        assert!(p.state().clear_voices && p.state().audio_delay == 0.5);
+
+        // Repeat: goes back at the end of the section, more than once, never past it.
+        p.set_loop(Some((2.0, 3.0)));
+        let (mut last, mut jumps) = (0.0, 0);
+        run_until(&render, &mut p, "loop", |p, _| {
+            let now = p.state().position;
+            assert!(now < 3.3, "ran past the section: {now}");
+            if now < last - 0.5 {
+                jumps += 1;
+            }
+            last = now;
+            jumps == 2
+        });
+        p.set_loop(None);
+        run_until(&render, &mut p, "loop off", |p, _| p.state().position > 3.5);
+
+        // A section that ends with the file repeats too, and the file does not count as finished.
+        p.set_loop(Some((p.state().duration - 1.0, p.state().duration)));
+        p.seek_to(p.state().duration - 0.8);
+        (last, jumps) = (0.0, 0);
+        run_until(&render, &mut p, "loop at the end", |p, events| {
+            assert!(!events.contains(&PlayerEvent::EndOfFile), "the section ended the file");
+            let now = p.state().position;
+            if now < last - 0.5 {
+                jumps += 1;
+            }
+            last = now;
+            jumps == 2
+        });
+        p.set_loop(None);
+        p.pause();
+
+        // Pictures: a name with characters that libmpv's own command language would expand.
+        for name in ["a ${path} \u{e9}.png", "b.JPG"] {
+            let file = dir.join(name);
+            p.save_picture(&file).expect("queued");
+            let mut saved = None;
+            run_until(&render, &mut p, "picture", |p, _| {
+                saved = p.take_saved_picture();
+                saved.is_some()
+            });
+            assert_eq!(saved.as_deref(), Some(file.as_path()));
+            assert!(std::fs::metadata(&file).expect("the picture is there").len() > 500);
+        }
+        p.save_picture(&dir.join("no-such-folder").join("c.png")).expect("queued");
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut failed = false;
+        while !failed && Instant::now() < end {
+            failed = p.poll_events().iter().any(|e| matches!(e, PlayerEvent::Error(t) if t.contains("could not be saved")));
+        }
+        assert!(failed, "a folder that is not there is reported");
+
+        // Shapes, drawn into a square: 16:9 leaves bars, filling removes them.
+        let settle = |p: &mut Player, what: &str, want: std::ops::RangeInclusive<usize>| {
+            run_until(&render, p, what, |_, _| want.contains(&lit_rows(&picture(&render))));
+        };
+        settle(&mut p, "bars", 170..=190);
+        p.set_fill(true);
+        settle(&mut p, "fill", 320..=320);
+        p.set_fill(false);
+        settle(&mut p, "fill off", 170..=190);
+        p.set_zoom(1.5);
+        settle(&mut p, "zoom", 260..=280);
+        p.set_zoom(1.0);
+        p.set_aspect(Some(4.0 / 3.0));
+        settle(&mut p, "4:3", 230..=250);
+        p.set_aspect(None);
+        settle(&mut p, "own shape", 170..=190);
+
+        // Another file does not inherit the section.
+        p.set_loop(Some((2.0, 3.0)));
+        p.open(&film).expect("queued");
+        p.play();
+        assert_eq!(p.state().loop_range, None);
+        run_until(&render, &mut p, "no old loop", |p, _| (3.5..6.0).contains(&p.state().position));
+        drop(render);
+        drop(p);
+        std::fs::remove_dir_all(&dir).expect("tidy up");
     }
 }

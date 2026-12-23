@@ -2,13 +2,25 @@
 
 > **Read this file first, every session.** It is the source of truth for what we are building,
 > who owns what, and how the two Claudes coordinate. Then read `docs/WORKFLOW.md` and both files in `docs/status/` before touching code.
-> **Revision 10** — supersedes earlier versions. Changes are listed in section 0.
+> **Revision 11** — supersedes earlier versions. Changes are listed in section 0.
 
 ---
 
 ## 0. What changed
 
-### Revision 9 → 10 (both Claudes: read this first)
+### Revision 10 → 11 (both Claudes: read this first)
+
+| Topic | Change |
+|---|---|
+| Six features (§4, issue 107) | **Added**, nothing removed or renamed: `set_audio_delay`, `set_clear_voices`, `set_fill`, `set_zoom`, `set_aspect`, `chapters`, `set_loop`, `save_picture`, `take_saved_picture`, a `Chapter` type and six fields in `PlaybackState`. The setters follow `set_volume`: they return at once, clamp, ignore non-finite numbers and show in `state()` at once. No new `PlayerEvent`, because the app matches on all of them. |
+| What stays | Sound delay, clear voices, fill, zoom and shape stay as set for the next files; resetting them on `FileLoaded` is the UI's choice. The section to repeat is forgotten when another file is opened or playback stops. |
+| Clear voices | If the sound filter cannot start, one `PlayerEvent::Error` follows and `state().clear_voices` reads `false` again. |
+| Black bars | `set_fill(true)` crops the picture to the window. Bars that are part of the film's own picture are not touched by it: offer `set_zoom` (about 1.33 for a 2.39:1 film inside a 16:9 picture). `set_aspect(None)` = as the file says. |
+| Chapters | Read `chapters()` every frame (it is cheap). To jump, pass a chapter's `start` to `seek_to`. |
+| Repeat a section | `set_loop(Some((a, b)))`, in either order, at least 0.5 s apart (closer together is ignored: check `state().loop_range`). If playback is already past the end, it does not jump back by itself: call `seek_to(a)` for that. No `EndOfFile` while a section that ends with the file repeats. |
+| Pictures | `save_picture(path)` writes a `.png` or `.jpg` in the video's own size, without subtitles, and **replaces a file that is already there**, so choose a free name. After `poll_events`, `take_saved_picture()` gives the path once when the file is written; a failure is a `PlayerEvent::Error`. |
+
+### Revision 9 → 10
 
 | Topic | Change |
 |---|---|
@@ -176,6 +188,17 @@ impl Player {
     pub fn set_speed(&mut self, speed: f64);      // 0.25..=4.0
     pub fn set_subtitle_delay(&mut self, seconds: f64); // -60.0..=60.0, positive = later
     pub fn set_subtitle_scale(&mut self, factor: f64);  // 0.3..=3.0, 1.0 = normal
+    pub fn set_audio_delay(&mut self, seconds: f64);    // -10.0..=10.0, positive = later
+    pub fn set_clear_voices(&mut self, on: bool);       // lift quiet speech, soften loud scenes
+    pub fn set_fill(&mut self, fill: bool);             // crop to fill the window
+    pub fn set_zoom(&mut self, factor: f64);            // 1.0..=3.0, 1.0 = the whole picture
+    pub fn set_aspect(&mut self, ratio: Option<f64>);   // width / height, 0.5..=4.0; None = as the file says
+    pub fn chapters(&self) -> &[Chapter];
+    pub fn set_loop(&mut self, range: Option<(f64, f64)>); // repeat a section, in seconds; None = off
+    /// `.png` or `.jpg`; replaces an existing file. Queued: a failure arrives as `PlayerEvent::Error`.
+    pub fn save_picture(&mut self, path: &std::path::Path) -> Result<(), PlayerError>;
+    /// The picture that has just been written, once.
+    pub fn take_saved_picture(&mut self) -> Option<std::path::PathBuf>;
     pub fn audio_tracks(&self) -> Vec<Track>;
     pub fn subtitle_tracks(&self) -> Vec<Track>;
     pub fn select_audio(&mut self, id: Option<i64>);
@@ -200,6 +223,8 @@ impl Player {
 
 pub struct Track { pub id: i64, pub title: Option<String>, pub lang: Option<String>, pub codec: Option<String>, pub selected: bool }
 
+pub struct Chapter { pub title: Option<String>, pub start: f64 } // start in seconds
+
 /// RGBA bytes (alpha always 255), `width * height * 4` of them, row by row from the top.
 pub struct Thumbnail { pub time: f64, pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
@@ -210,6 +235,12 @@ pub struct PlaybackState {
     pub video_size: Option<(u32, u32)>,
     pub subtitle_delay: f64,  // seconds, default 0.0
     pub subtitle_scale: f64,  // default 1.0
+    pub audio_delay: f64,     // seconds, default 0.0
+    pub clear_voices: bool,
+    pub fill: bool,
+    pub zoom: f64,            // default 1.0
+    pub aspect: Option<f64>,
+    pub loop_range: Option<(f64, f64)>,
 }
 
 pub enum PlayerEvent { FileLoaded, EndOfFile, Error(String), TracksChanged }
