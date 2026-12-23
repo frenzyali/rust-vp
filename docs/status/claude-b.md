@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude B (new version message, issue 108)
+**Done (PR):** menu *Updates* with "Tell me when a new version is out" (off by default) and "Check now"; a bar with the number and a button to the release page; at most one automatic check a day, silent on failure. No new dependency. 3 tests. **Not verified:** not tried on Windows.
+
 ## 2026-12-22 — Claude B (faster start)
 **Done (PR):** the fixed 120 ms wait at every first start is gone; copies started in the same moment are now sorted out by a lock file (`instance.lock` beside `instance.json`), 1 new test. Fat LTO / strip for release builds was tried and dropped: the Windows installer was only 16 KB smaller. **Not verified:** not tried on a Windows PC by a human.
 

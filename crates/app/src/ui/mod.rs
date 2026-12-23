@@ -9,6 +9,7 @@ mod actions;
 mod controls;
 mod playlist_panel;
 mod theme;
+mod updates;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -123,6 +124,7 @@ pub struct App {
     /// The seek-bar preview picture as an egui texture, and the moment it shows.
     preview_texture: Option<(f64, egui::TextureHandle)>,
     online: Online,
+    updates: updates::Updates,
     /// What is typed into the SubDL key box.
     key_input: String,
     /// Files that later copies of the program hand over (see `instance.rs`).
@@ -205,6 +207,7 @@ impl App {
             subtitle_lookup: None,
             preview_texture: None,
             online: Online::Closed,
+            updates: updates::Updates::default(),
             key_input: String::new(),
             instance: Some(primary.listen({
                 let ctx = cc.egui_ctx.clone();
@@ -222,6 +225,9 @@ impl App {
             player.set_muted(app.settings.muted);
             player.set_speed(app.settings.speed);
             player.set_subtitle_scale(app.settings.subtitle_scale);
+        }
+        if app.updates.automatic(&cc.egui_ctx, &mut app.settings) {
+            app.persist();
         }
         if !files.is_empty() {
             app.playlist.replace(files);
@@ -853,6 +859,14 @@ impl App {
                 self.settings.repeat = next;
                 return self.persist();
             }
+            Action::ToggleUpdateCheck => {
+                self.settings.update_check = !self.settings.update_check;
+                self.updates.automatic(ctx, &mut self.settings);
+                return self.persist();
+            }
+            Action::CheckForUpdate => return self.updates.check_now(ctx),
+            Action::OpenReleasePage => return self.updates.open_page(),
+            Action::DismissUpdate => return self.updates.dismiss(),
             _ => {}
         }
         if matches!(action, Action::Stop) {
@@ -935,7 +949,11 @@ impl App {
             | Action::DropReplace
             | Action::DropCancel
             | Action::ToggleFullscreen
-            | Action::ExitFullscreen => {}
+            | Action::ExitFullscreen
+            | Action::ToggleUpdateCheck
+            | Action::CheckForUpdate
+            | Action::OpenReleasePage
+            | Action::DismissUpdate => {}
         }
     }
 }
@@ -1125,6 +1143,9 @@ impl eframe::App for App {
         pending.extend(self.poll_scan());
         pending.extend(self.poll_online());
         pending.extend(self.poll_forwarded(&ctx));
+        if self.updates.poll(&mut self.settings) {
+            self.persist();
+        }
 
         // Notice bar above the picture, so errors never cover the video.
         let startup_error = self.player.as_ref().err().map(ToString::to_string);
@@ -1157,6 +1178,9 @@ impl eframe::App for App {
         }
         pending.extend(self.online_window(&ctx));
         let fullscreen = Self::is_fullscreen(&ctx);
+        if !fullscreen {
+            pending.extend(self.updates.bar(ui));
+        }
         // Fullscreen: the controls float over the picture, shown while the mouse moves, while it
         // is near the bottom edge, or while a menu is open.
         let near_bottom = pointer.is_some_and(|p| p.y > ctx.content_rect().bottom() - FULLSCREEN_BOTTOM_ZONE);
@@ -1180,6 +1204,7 @@ impl eframe::App for App {
                                 shuffle: self.playlist.shuffle(),
                                 repeat: self.playlist.repeat(),
                                 panel_open: self.show_playlist,
+                                update_check: self.settings.update_check,
                                 recent: &self.settings.recent,
                                 audio_auto: self.audio_auto,
                                 audio: &self.audio,
@@ -1203,6 +1228,7 @@ impl eframe::App for App {
                         shuffle: self.playlist.shuffle(),
                         repeat: self.playlist.repeat(),
                         panel_open: self.show_playlist,
+                        update_check: self.settings.update_check,
                         recent: &self.settings.recent,
                         audio_auto: self.audio_auto,
                         audio: &self.audio,

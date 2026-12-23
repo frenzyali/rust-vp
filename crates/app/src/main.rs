@@ -6,6 +6,7 @@ mod online;
 mod playlist;
 mod settings;
 mod ui;
+mod update;
 mod window;
 
 fn main() -> eframe::Result {
