@@ -3,6 +3,7 @@
 use eframe::egui;
 use rust_vp_player::PlaybackState;
 
+use super::sleep::{Sleep, SleepChoice};
 use super::actions::{Action, SPEEDS, SUBTITLE_DELAY_STEP, SUBTITLE_SCALE_STEP, delay_label, seek_commit, speed_label, track_label};
 use rust_vp_player::Track;
 use crate::playlist::Repeat;
@@ -54,6 +55,8 @@ pub struct PlaylistInfo<'a> {
     pub hardware: Option<&'a str>,
     pub shuffle: bool,
     pub repeat: Repeat,
+    pub next_in_folder: bool,
+    pub sleep: Sleep,
     pub panel_open: bool,
 }
 
@@ -244,6 +247,21 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
         if ui.button(list.repeat.label()).clicked() {
             actions.push(Action::CycleRepeat);
         }
+        if ui
+            .selectable_label(list.next_in_folder, "Next in folder")
+            .on_hover_text("When a file opened on its own ends, play the next episode in its folder")
+            .clicked()
+        {
+            actions.push(Action::ToggleNextInFolder);
+        }
+        ui.menu_button(list.sleep.label(), |ui| {
+            for choice in SleepChoice::ALL {
+                if ui.selectable_label(choice == SleepChoice::Off && list.sleep == Sleep::Off || choice == SleepChoice::EndOfFile && list.sleep == Sleep::EndOfFile, choice.label()).clicked() {
+                    actions.push(Action::SetSleep(choice));
+                    ui.close();
+                }
+            }
+        });
         if ui.selectable_label(list.panel_open, "Playlist").clicked() {
             actions.push(Action::TogglePlaylistPanel);
         }

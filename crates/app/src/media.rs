@@ -134,6 +134,36 @@ fn name_of(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// What two files of one series share: the name up to its first number, with `.`, `_` and `-` read
+/// as spaces and capitals ignored. `None` for a name without a number (a film, say).
+fn series_key(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().to_lowercase().replace(['.', '_', '-'], " ");
+    let number = stem.find(|c: char| c.is_ascii_digit())?;
+    Some(stem[..number].split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The episode after `current`: the next media file of its folder in natural name order, if it is
+/// named like `current` up to the first number. `None` at the last one. Reads the folder, so call
+/// it from a worker thread.
+pub fn next_in_folder(current: &Path) -> Option<PathBuf> {
+    let series = series_key(current)?;
+    let name = name_of(current);
+    let stem = current.file_stem()?.to_ascii_lowercase();
+    let folder = current.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // The plain comparison breaks ties (`7` and `007`), so that no file is skipped.
+    let order = |a: &str, b: &str| natural_cmp(a, b).then_with(|| a.cmp(b));
+    let next = std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+        .map(|entry| entry.path())
+        // The same name with another extension is the same episode again.
+        .filter(|path| is_media_file(path) && path.file_stem().is_none_or(|s| s.to_ascii_lowercase() != stem))
+        .filter(|path| order(&name_of(path), &name) == Ordering::Greater)
+        .min_by(|a, b| order(&name_of(a), &name_of(b)))?;
+    (series_key(&next) == Some(series)).then_some(next)
+}
+
 /// The media files inside `folders` (and their subfolders), each folder's files first, in natural
 /// name order. Unreadable folders are skipped. Stops at [`MAX_FILES`].
 pub fn scan_folders(folders: &[PathBuf]) -> Vec<PathBuf> {
@@ -249,6 +279,20 @@ mod tests {
         assert_eq!(scan_folders(std::slice::from_ref(&many)).len(), MAX_FILES);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&many);
+    }
+
+    #[test]
+    fn the_next_episode_is_the_next_file_of_the_same_series() {
+        let dir = temp("episodes");
+        make(&dir, &["Show.S01E02.mkv", "Show.S01E02.mp4", "Show.S01E02.srt", "Show.S01E09.mp4", "Show.S01E10 - End.mkv", "show_s01e11.mkv", "Zebra 1.mkv", "film.mkv"]);
+        let next = |v: &str| next_in_folder(&dir.join(v)).map(|p| name_of(&p));
+        assert_eq!(next("Show.S01E02.mkv").as_deref(), Some("Show.S01E09.mp4"));
+        assert_eq!(next("Show.S01E09.mp4").as_deref(), Some("Show.S01E10 - End.mkv"), "10 comes after 9");
+        assert_eq!(next("Show.S01E10 - End.mkv").as_deref(), Some("show_s01e11.mkv"), "other separators, same series");
+        assert_eq!(next("show_s01e11.mkv"), None, "another series does not follow");
+        assert_eq!(next("Zebra 1.mkv"), None, "the last file of the folder");
+        assert_eq!(next("film.mkv"), None, "a name without a number");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

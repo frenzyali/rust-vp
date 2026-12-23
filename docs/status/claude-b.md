@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude B (next episode, sleep timer)
+**Done (PR):** issues 103 and 106. "Next in folder" is on by default and needs matching names up to the first number; the sleep timer pauses and stays in fullscreen. A playlist still does not move on while the window is minimised (`ui` is not run then; not changed here). **Not verified:** not tried on Windows.
+
 ## 2026-12-22 — Claude B (faster start)
 **Done (PR):** the fixed 120 ms wait at every first start is gone; copies started in the same moment are now sorted out by a lock file (`instance.lock` beside `instance.json`), 1 new test. Fat LTO / strip for release builds was tried and dropped: the Windows installer was only 16 KB smaller. **Not verified:** not tried on a Windows PC by a human.
 

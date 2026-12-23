@@ -2,6 +2,8 @@
 //! dialog all produce `Action`s; `App` is the only place that turns them into `Player` calls.
 use std::path::PathBuf;
 
+use super::sleep::SleepChoice;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Pick files in the system dialog; they replace the playlist and the first one plays.
@@ -51,6 +53,9 @@ pub enum Action {
     ClearHistory,
     ToggleShuffle,
     CycleRepeat,
+    /// Turn "play the next file in the folder" on or off.
+    ToggleNextInFolder,
+    SetSleep(SleepChoice),
     TogglePlaylistPanel,
     TogglePause,
     Stop,

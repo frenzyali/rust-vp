@@ -7,7 +7,9 @@
 
 mod actions;
 mod controls;
+mod folder;
 mod playlist_panel;
+mod sleep;
 mod theme;
 
 use std::path::{Path, PathBuf};
@@ -23,6 +25,7 @@ use crate::playlist::Playlist;
 use crate::settings::{self, ResumeEntry, Saver, Settings};
 use crate::window;
 use actions::{Action, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
+use sleep::Sleep;
 
 /// Seconds a plain arrow key seeks; with Shift it is the long jump.
 const SEEK_STEP: f64 = 5.0;
@@ -142,6 +145,12 @@ pub struct App {
     /// The last file ended and the playlist had nothing after it: nothing is playing any more,
     /// even though libmpv keeps the last picture (`keep-open`). Adding files then starts them.
     finished: bool,
+    /// The playlist came from opening one file, and the user has not edited it since.
+    one_file_opened: bool,
+    /// Looking for the next episode (worker thread): the answer, and the file that ended.
+    next_episode: Option<folder::Lookup>,
+    /// The sleep timer. Not kept after the app is closed.
+    sleep: Sleep,
 }
 
 /// How often the position of the playing file is remembered.
@@ -196,6 +205,9 @@ impl App {
             audio_auto: true,
             pending_subtitle: None,
             finished: false,
+            one_file_opened: files.len() == 1,
+            next_episode: None,
+            sleep: Sleep::Off,
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
             shown_title: String::new(),
@@ -283,10 +295,12 @@ impl App {
             }
             self.opening = Some(name);
         }
-        if let Ok(player) = &mut self.player
-            && let Err(error) = player.open(path)
-        {
-            self.notice = Some(error.to_string());
+        if let Ok(player) = &mut self.player {
+            match player.open(path) {
+                // At the end of a file libmpv pauses (`keep-open`) and stays paused for the next one.
+                Ok(()) => player.play(),
+                Err(error) => self.notice = Some(error.to_string()),
+            }
         }
     }
 
@@ -762,6 +776,7 @@ impl App {
             }
             // Playlist changes work on the list; only starting a file needs the player.
             Action::OpenFiles(files) => {
+                self.one_file_opened = files.len() == 1;
                 self.playlist.replace(files);
                 self.show_playlist |= self.playlist.items().len() > 1;
                 return self.play_current();
@@ -771,6 +786,7 @@ impl App {
                 // last one has ended with nothing after it.
                 let nothing_playing = self.opening.is_none()
                     && (self.finished || self.player.as_ref().map_or(true, |p| p.state().file.is_none()));
+                self.one_file_opened = false;
                 let first = self.playlist.add(files);
                 self.show_playlist = true;
                 if let (true, Some(first)) = (nothing_playing, first) {
@@ -817,6 +833,7 @@ impl App {
                     && !self.finished
                     && self.player.as_ref().is_ok_and(|p| p.state().file.is_some());
                 self.playlist.remove(index);
+                self.one_file_opened = false;
                 if playing_it {
                     match self.playlist.next() {
                         Some(next) => self.play(&next, false),
@@ -833,10 +850,22 @@ impl App {
             Action::MoveItem { from, to, path } => {
                 if self.playlist.items().get(from) == Some(&path) {
                     self.playlist.move_item(from, to);
+                    self.one_file_opened = false;
                 }
                 return;
             }
-            Action::ClearPlaylist => return self.playlist.clear(),
+            Action::ClearPlaylist => {
+                self.one_file_opened = false;
+                return self.playlist.clear();
+            }
+            Action::ToggleNextInFolder => {
+                self.settings.next_in_folder = !self.settings.next_in_folder;
+                return self.persist();
+            }
+            Action::SetSleep(choice) => {
+                self.sleep = Sleep::start(choice, Instant::now());
+                return ctx.request_repaint();
+            }
             Action::ClearHistory => {
                 self.settings.clear_history();
                 return self.persist();
@@ -929,6 +958,8 @@ impl App {
             | Action::ClearHistory
             | Action::ToggleShuffle
             | Action::CycleRepeat
+            | Action::ToggleNextInFolder
+            | Action::SetSleep(_)
             | Action::TogglePlaylistPanel
             | Action::Dropped { .. }
             | Action::DropAdd
@@ -941,6 +972,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs before `ui`, and also while the window is minimised.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sleep_tick(ctx);
+    }
+
     /// Frees the player (and libmpv's OpenGL render context) now, while eframe's GL context is still
     /// alive. Dropping it later, after eframe has destroyed its GL objects, could crash on exit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1059,11 +1095,18 @@ impl eframe::App for App {
             {
                 self.persist();
             }
-            match self.playlist.on_end_of_file() {
-                Some(next) => self.play(&next, false),
-                None => self.finished = true,
+            if self.sleep == Sleep::EndOfFile {
+                // Wins over the playlist, repeat and the next episode.
+                self.sleep = Sleep::Off;
+                self.finished = true;
+            } else if let Some(next) = self.playlist.on_end_of_file() {
+                self.play(&next, false);
+            } else {
+                self.finished = true;
+                self.find_next_episode(&ctx);
             }
         }
+        self.poll_next_episode();
         let state = self.player.as_ref().ok().map(Player::state);
 
         // The window title shows what is playing.
@@ -1179,6 +1222,8 @@ impl eframe::App for App {
                                 has_items: !self.playlist.is_empty(),
                                 shuffle: self.playlist.shuffle(),
                                 repeat: self.playlist.repeat(),
+                                next_in_folder: self.settings.next_in_folder,
+                                sleep: self.sleep,
                                 panel_open: self.show_playlist,
                                 recent: &self.settings.recent,
                                 audio_auto: self.audio_auto,
@@ -1202,6 +1247,8 @@ impl eframe::App for App {
                         has_items: !self.playlist.is_empty(),
                         shuffle: self.playlist.shuffle(),
                         repeat: self.playlist.repeat(),
+                                next_in_folder: self.settings.next_in_folder,
+                                sleep: self.sleep,
                         panel_open: self.show_playlist,
                         recent: &self.settings.recent,
                         audio_auto: self.audio_auto,
