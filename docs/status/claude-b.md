@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-23 — Claude B (mini player, issue 104)
+**Done (PR):** `T` or the "Mini" button shrinks the window to a small always-on-top one in the bottom right corner of where it was; floating controls, drag by the picture; `T`, `Esc` or "Full size" goes back (also to maximised / fullscreen). The small size is never saved. 4 new tests; window behaviour tried on Linux (virtual screen). **Not verified:** on Windows, including whether the video child window follows (the virtual screen shows no picture when small or fullscreen, on main too); second screen.
+
 ## 2026-12-22 — Claude B (faster start)
 **Done (PR):** the fixed 120 ms wait at every first start is gone; copies started in the same moment are now sorted out by a lock file (`instance.lock` beside `instance.json`), 1 new test. Fat LTO / strip for release builds was tried and dropped: the Windows installer was only 16 KB smaller. **Not verified:** not tried on a Windows PC by a human.
 

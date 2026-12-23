@@ -71,6 +71,8 @@ pub enum Action {
     ToggleMute,
     ToggleFullscreen,
     ExitFullscreen,
+    /// The small window that stays on top, on or off.
+    ToggleMini,
 }
 
 pub use crate::media::{SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
