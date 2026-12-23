@@ -58,7 +58,9 @@ pub const SUBTITLE_SCALE_MIN: f64 = 0.3;
 /// Largest accepted subtitle size factor (1.0 = normal).
 pub const SUBTITLE_SCALE_MAX: f64 = 3.0;
 
-/// Largest accepted sound shift, in seconds, either way (see [`Player::set_audio_delay`]).
+/// Largest accepted sound shift towards earlier, in seconds (negative).
+pub const AUDIO_DELAY_MIN: f64 = -10.0;
+/// Largest accepted sound shift towards later, in seconds.
 pub const AUDIO_DELAY_MAX: f64 = 10.0;
 /// Largest accepted zoom factor (1.0 = the whole picture); see [`Player::set_zoom`].
 pub const ZOOM_MAX: f64 = 3.0;
@@ -359,7 +361,7 @@ impl Cache {
                 self.state.subtitle_scale = v.clamp(SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
             }
             ("audio-delay", Value::Double(v)) => {
-                self.state.audio_delay = v.clamp(-AUDIO_DELAY_MAX, AUDIO_DELAY_MAX);
+                self.state.audio_delay = v.clamp(AUDIO_DELAY_MIN, AUDIO_DELAY_MAX);
             }
             ("chapter-list", Value::Chapters(chapters)) => self.chapters = chapters,
             ("chapter-list", _) => self.chapters.clear(),
@@ -559,8 +561,11 @@ impl Player {
         if result.is_ok() {
             // Remembered only to name the file if playing it fails later.
             self.last_opened = file_name_of(path);
-            // The section to repeat belongs to the old file; libmpv would keep it.
+            // These belong to the old file; libmpv would keep them.
             self.set_loop(None);
+            self.set_audio_delay(0.0);
+            self.set_zoom(1.0);
+            self.set_aspect(None);
         }
         result
     }
@@ -676,11 +681,11 @@ impl Player {
     }
 
     /// Shifts the sound in time, for files where it does not match the picture: positive plays it
-    /// later, negative earlier. In seconds; clamped to `-10.0..=10.0`. It stays as set until changed
-    /// (it is not reset by a new file).
+    /// later, negative earlier. In seconds; clamped to `-10.0..=10.0`. [`Player::open`] sets it back
+    /// to `0.0`.
     pub fn set_audio_delay(&mut self, seconds: f64) {
         if seconds.is_finite() {
-            let seconds = seconds.clamp(-AUDIO_DELAY_MAX, AUDIO_DELAY_MAX);
+            let seconds = seconds.clamp(AUDIO_DELAY_MIN, AUDIO_DELAY_MAX);
             self.cache.state.audio_delay = seconds;
             self.send(|mpv| mpv.set_double("audio-delay", seconds));
         }
@@ -703,8 +708,8 @@ impl Player {
         self.send(|mpv| mpv.set_double("panscan", if fill { 1.0 } else { 0.0 }));
     }
 
-    /// Zooms into the middle of the picture; `1.0` shows all of it, clamped to `1.0..=3.0`. It stays
-    /// as set until changed.
+    /// Zooms into the middle of the picture; `1.0` shows all of it, clamped to `1.0..=3.0`.
+    /// [`Player::open`] sets it back to `1.0`.
     pub fn set_zoom(&mut self, factor: f64) {
         if factor.is_finite() {
             let factor = factor.clamp(1.0, ZOOM_MAX);
@@ -715,7 +720,7 @@ impl Player {
     }
 
     /// Forces the shape of the picture (width divided by height, such as `16.0 / 9.0`); clamped to
-    /// `0.5..=4.0`. `None` goes back to what the file says. It stays as set until changed.
+    /// `0.5..=4.0`. `None` goes back to what the file says, and so does [`Player::open`].
     pub fn set_aspect(&mut self, ratio: Option<f64>) {
         if ratio.is_some_and(|ratio| !ratio.is_finite()) {
             return;
@@ -733,15 +738,14 @@ impl Player {
     }
 
     /// Repeats the section between two moments (in seconds) until `None` is set, another file is
-    /// opened, or playback is stopped. The two may be given in either order. A section shorter than
-    /// half a second is ignored. Playback jumps back when it reaches the end of the section; if it
+    /// opened, or playback is stopped. A section whose end is not at least half a second after its
+    /// start is ignored. Playback jumps back when it reaches the end of the section; if it
     /// is already past it, nothing happens until the user seeks back.
     pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
         let range = match range {
             None => None,
             Some((a, b)) if a.is_finite() && b.is_finite() => {
-                let (a, b) = (self.clamp_position(a), self.clamp_position(b));
-                let (start, end) = (a.min(b), a.max(b));
+                let (start, end) = (self.clamp_position(a), self.clamp_position(b));
                 if end - start < LOOP_MIN {
                     return;
                 }
@@ -763,7 +767,7 @@ impl Player {
         self.send(|mpv| mpv.command_async(0, &["set", "ab-loop-b", end.as_str()]));
     }
 
-    /// Saves the current frame, in the video's own size and without subtitles, as a `.png` or
+    /// Saves the current frame, in the video's own size and with the subtitles shown, as a `.png` or
     /// `.jpg` file (the ending of `path` decides). **A file that is already there is replaced.**
     /// Returns as soon as the request is queued: [`Player::take_saved_picture`] says when the file
     /// is written, and a failure arrives as a [`PlayerEvent::Error`].
@@ -784,7 +788,7 @@ impl Player {
             )));
         };
         let request = self.next_picture;
-        mpv.command_async(request, &["screenshot-to-file", text, "video"])?;
+        mpv.command_async(request, &["screenshot-to-file", text, "subtitles"])?;
         self.next_picture += 1;
         self.saving.push((request, path.to_path_buf()));
         Ok(())
@@ -804,7 +808,8 @@ impl Player {
         let (_, path) = self.saving.remove(index);
         if error < 0 {
             out.push(PlayerEvent::Error(format!(
-                "The picture could not be saved. There may be nothing to save, or the folder may be read-only. (error {error})"
+                "The picture could not be saved as {}. There may be nothing to save, or the folder may be read-only. (error {error})",
+                path.display()
             )));
         } else {
             self.saved_picture = Some(path);
@@ -1344,17 +1349,18 @@ mod tests {
     }
 
     #[test]
-    fn a_section_to_repeat_is_put_in_order_kept_inside_the_file_and_forgotten_on_stop() {
+    fn a_section_to_repeat_is_checked_kept_inside_the_file_and_forgotten_on_stop() {
         let mut p = Player::with_defaults();
         p.cache.state.file = Some(PathBuf::from("movie.mkv"));
         p.cache.state.duration = 100.0;
-        p.set_loop(Some((40.0, 20.0)));
+        p.set_loop(Some((20.0, 40.0)));
         assert_eq!(p.state().loop_range, Some((20.0, 40.0)));
         p.set_loop(Some((90.0, 500.0)));
         assert_eq!(p.state().loop_range, Some((90.0, 100.0)));
         p.set_loop(Some((10.0, 10.1)));
+        p.set_loop(Some((40.0, 20.0)));
         p.set_loop(Some((f64::NAN, 10.0)));
-        assert_eq!(p.state().loop_range, Some((90.0, 100.0)), "too short or nonsense: ignored");
+        assert_eq!(p.state().loop_range, Some((90.0, 100.0)), "too short, backwards or nonsense: ignored");
         p.stop();
         assert_eq!(p.state().loop_range, None);
     }
@@ -1381,7 +1387,7 @@ mod tests {
         assert_eq!(p.take_saved_picture(), None);
         assert!(out.is_empty());
         p.picture_answered(1000, -12, &mut out);
-        assert!(matches!(&out[..], [PlayerEvent::Error(text)] if text.contains("could not be saved")));
+        assert!(matches!(&out[..], [PlayerEvent::Error(text)] if text.contains("could not be saved as a.png")));
         assert!(p.saving.is_empty() && p.take_saved_picture().is_none());
     }
 
@@ -1601,12 +1607,18 @@ mod tests {
         p.set_aspect(None);
         settle(&mut p, "own shape", 170..=190);
 
-        // Another file does not inherit the section.
+        // Another file does not inherit the section or what was set for the old one.
         p.set_loop(Some((2.0, 3.0)));
+        p.set_zoom(1.5);
+        p.set_aspect(Some(4.0 / 3.0));
         p.open(&film).expect("queued");
         p.play();
         assert_eq!(p.state().loop_range, None);
+        assert_eq!((p.state().audio_delay, p.state().zoom, p.state().aspect), (0.0, 1.0, None));
+        assert!(p.state().clear_voices, "this one is for every file");
         run_until(&render, &mut p, "no old loop", |p, _| (3.5..6.0).contains(&p.state().position));
+        settle(&mut p, "no old shape", 170..=190);
+        assert_eq!(p.state().audio_delay, 0.0, "libmpv agrees");
         drop(render);
         drop(p);
         std::fs::remove_dir_all(&dir).expect("tidy up");

@@ -13,12 +13,12 @@
 | Topic | Change |
 |---|---|
 | Six features (§4, issue 107) | **Added**, nothing removed or renamed: `set_audio_delay`, `set_clear_voices`, `set_fill`, `set_zoom`, `set_aspect`, `chapters`, `set_loop`, `save_picture`, `take_saved_picture`, a `Chapter` type and six fields in `PlaybackState`. The setters follow `set_volume`: they return at once, clamp, ignore non-finite numbers and show in `state()` at once. No new `PlayerEvent`, because the app matches on all of them. |
-| What stays | Sound delay, clear voices, fill, zoom and shape stay as set for the next files; resetting them on `FileLoaded` is the UI's choice. The section to repeat is forgotten when another file is opened or playback stops. |
+| What stays | Clear voices and fill stay until changed. Sound delay, zoom, shape and the section to repeat go back to normal on `open` (the section also on `stop`); restore a sound delay kept per file after `FileLoaded`. All setters except `set_loop` also work before a file is open. |
 | Clear voices | If the sound filter cannot start, one `PlayerEvent::Error` follows and `state().clear_voices` reads `false` again. |
 | Black bars | `set_fill(true)` crops the picture to the window. Bars that are part of the film's own picture are not touched by it: offer `set_zoom` (about 1.33 for a 2.39:1 film inside a 16:9 picture). `set_aspect(None)` = as the file says. |
-| Chapters | Read `chapters()` every frame (it is cheap). To jump, pass a chapter's `start` to `seek_to`. |
-| Repeat a section | `set_loop(Some((a, b)))`, in either order, at least 0.5 s apart (closer together is ignored: check `state().loop_range`). If playback is already past the end, it does not jump back by itself: call `seek_to(a)` for that. No `EndOfFile` while a section that ends with the file repeats. |
-| Pictures | `save_picture(path)` writes a `.png` or `.jpg` in the video's own size, without subtitles, and **replaces a file that is already there**, so choose a free name. After `poll_events`, `take_saved_picture()` gives the path once when the file is written; a failure is a `PlayerEvent::Error`. |
+| Chapters | Read `chapters()` every frame (it comes from the cache). It can fill a moment after `FileLoaded`; there is no event. To jump, pass a chapter's `start` to `seek_to`. |
+| Repeat a section | `set_loop(Some((start, end)))`; ignored unless the end is at least 0.5 s after the start. `state().loop_range` is what was accepted. If playback is already past the end, it does not jump back by itself: call `seek_to(start)` for that. No `EndOfFile` while a section that ends with the file repeats. |
+| Pictures | `save_picture(path)` writes a `.png` or `.jpg` in the video's own size, with the subtitles shown, and **replaces a file that is already there**, so choose a free name. After `poll_events`, `take_saved_picture()` gives the path once when the file is written; a failure is a `PlayerEvent::Error` with the path in it. |
 
 ### Revision 9 → 10
 
@@ -188,7 +188,7 @@ impl Player {
     pub fn set_speed(&mut self, speed: f64);      // 0.25..=4.0
     pub fn set_subtitle_delay(&mut self, seconds: f64); // -60.0..=60.0, positive = later
     pub fn set_subtitle_scale(&mut self, factor: f64);  // 0.3..=3.0, 1.0 = normal
-    pub fn set_audio_delay(&mut self, seconds: f64);    // -10.0..=10.0, positive = later
+    pub fn set_audio_delay(&mut self, seconds: f64);    // -10.0..=10.0, positive = later; 0.0 again on open
     pub fn set_clear_voices(&mut self, on: bool);       // lift quiet speech, soften loud scenes
     pub fn set_fill(&mut self, fill: bool);             // crop to fill the window
     pub fn set_zoom(&mut self, factor: f64);            // 1.0..=3.0, 1.0 = the whole picture
