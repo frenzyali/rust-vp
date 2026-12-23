@@ -58,6 +58,8 @@ pub struct PlaylistInfo<'a> {
     pub next_in_folder: bool,
     pub sleep: Sleep,
     pub panel_open: bool,
+    /// "Tell me when a new version is out" is on.
+    pub update_check: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut ControlsState, list: &PlaylistInfo<'_>) -> Vec<Action> {
@@ -268,6 +270,17 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
         if ui.button("Fullscreen").clicked() {
             actions.push(Action::ToggleFullscreen);
         }
+        ui.menu_button("Updates", |ui| {
+            let mut on = list.update_check;
+            if ui.checkbox(&mut on, "Tell me when a new version is out").changed() {
+                actions.push(Action::ToggleUpdateCheck);
+            }
+            if ui.button("Check now").clicked() {
+                actions.push(Action::CheckForUpdate);
+                ui.close();
+            }
+            ui.weak(format!("This version: {}", crate::update::CURRENT));
+        });
         // Only for files with a picture, and "CPU" only once playback has really started: libmpv
         // reports the hardware decoder a moment after loading.
         let has_video = st.video_size.is_some();

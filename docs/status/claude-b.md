@@ -5,6 +5,9 @@ Owned by Claude B. See `docs/WORKFLOW.md` §4.
 ## 2026-12-23 — Claude B (media keys in the background, issue 105)
 **Done (PR):** play/pause, stop, next and previous keys work while the window is in the background or minimised, through Windows' media controls (new dependency: Microsoft's `windows` crate, Windows builds only), and the Windows media box shows the file name and playing/paused. The player's news (file loaded, end of file) is now handled in `App::logic`, which also runs while the window is hidden. README: privacy line added. **Not verified:** nothing tried on a Windows PC; built and linted for Linux and cross-checked for Windows.
 
+## 2026-12-23 — Claude B (new version message, issue 108)
+**Done (PR):** menu *Updates* with "Tell me when a new version is out" (off by default) and "Check now"; a bar with the number and a button to the release page; at most one automatic check a day, silent on failure. No new dependency. 3 tests. **Not verified:** not tried on Windows.
+
 ## 2026-12-23 — Claude B (next episode, sleep timer)
 **Done (PR):** issues 103 and 106. "Next in folder" is on by default and needs matching names up to the first number; the sleep timer pauses and stays in fullscreen. A playlist still does not move on while the window is minimised (`ui` is not run then; not changed here; changed by the media keys PR). **Not verified:** not tried on Windows.
 
