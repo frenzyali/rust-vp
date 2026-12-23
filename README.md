@@ -83,7 +83,7 @@ Uninstall from *Settings → Apps*; your settings file is left alone.
 
 ## ▶️ Use it
 
-Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole folder works too), or give them on the command line, which is also what Windows "Open with" does. Several files make a playlist. Starting rust-vp again, for example by opening another video from Explorer, uses the window that is already open.
+Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole folder works too), or give them on the command line, which is also what Windows "Open with" does. Several files make a playlist. A single episode is followed by the next one in its folder when their names match up to the first number (switch it with **Next in folder**). **Sleep** pauses after 15 to 90 minutes, or at the end of the file. Starting rust-vp again, for example by opening another video from Explorer, uses the window that is already open.
 
 <details>
 <summary><b>⌨️ Keyboard shortcuts</b></summary>
