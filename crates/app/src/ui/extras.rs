@@ -46,6 +46,8 @@ pub enum Extra {
 pub struct Extras {
     /// Start of a section whose end is not set yet (the player only takes a whole one).
     pub section_start: Option<f64>,
+    /// Names of the pictures saved since the start.
+    pictures: Vec<PathBuf>,
     /// A short message over the picture, and when it appeared.
     message: Option<(String, Instant)>,
 }
@@ -112,19 +114,39 @@ fn next_zoom(zoom: f64) -> f64 {
     ZOOMS.iter().copied().find(|&z| z > zoom + 0.001).unwrap_or(ZOOMS[0])
 }
 
-/// Where saved pictures go: `Pictures/rust-vp` in the user's folder.
+/// Where saved pictures go: `rust-vp` in the user's Pictures folder.
 fn pictures_folder() -> Option<PathBuf> {
-    let home = ["USERPROFILE", "HOME"].iter().find_map(|name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()))?;
-    Some(home.join("Pictures").join("rust-vp"))
+    Some(user_pictures()?.join("rust-vp"))
 }
 
-/// A name that is not taken: the player replaces a file that is already there.
-fn free_picture_name(folder: &Path, video: &Path, position: f64) -> PathBuf {
+/// Windows is asked, because the folder is often moved (OneDrive's backup does).
+#[cfg(windows)]
+fn user_pictures() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: a valid folder id, and no token (the current user).
+    let text = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: on success Windows returns a NUL-terminated string, which stays ours until freed below.
+    let path = std::ffi::OsString::from_wide(unsafe { text.as_wide() });
+    // SAFETY: the string is ours to free, once, with this function; it is not used afterwards.
+    unsafe { CoTaskMemFree(Some(text.as_ptr().cast_const().cast())) };
+    Some(PathBuf::from(path))
+}
+
+#[cfg(not(windows))]
+fn user_pictures() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|home| home.join("Pictures"))
+}
+
+/// A name that is not taken: the player replaces a file that is already there. `given` are the names
+/// handed out before, whose files may not be written yet.
+fn free_picture_name(folder: &Path, video: &Path, position: f64, given: &[PathBuf]) -> PathBuf {
     let stem: String = video.file_stem().map_or_else(|| "picture".into(), |s| s.to_string_lossy().into_owned()).chars().take(80).collect();
     let stem = format!("{stem} {}", format_time(position).replace(':', "-"));
     let mut path = folder.join(format!("{stem}.png"));
     let mut number = 2;
-    while path.exists() {
+    while path.exists() || given.contains(&path) {
         path = folder.join(format!("{stem} ({number}).png"));
         number += 1;
     }
@@ -172,8 +194,10 @@ impl App {
                     self.notice = Some(format!("The picture could not be saved: {} cannot be made ({error}).", folder.display()));
                     return;
                 }
-                if let Err(error) = player.save_picture(&free_picture_name(&folder, &video, st.position)) {
-                    self.notice = Some(error.to_string());
+                let path = free_picture_name(&folder, &video, st.position, &self.extras.pictures);
+                match player.save_picture(&path) {
+                    Ok(()) => self.extras.pictures.push(path),
+                    Err(error) => self.notice = Some(error.to_string()),
                 }
             }
             Extra::StepSection => {
@@ -350,10 +374,12 @@ mod tests {
     fn a_saved_picture_never_replaces_one() {
         let folder = std::env::temp_dir().join(format!("rust-vp-pictures-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
-        let first = free_picture_name(&folder, Path::new("My Film.mkv"), 65.0);
+        let first = free_picture_name(&folder, Path::new("My Film.mkv"), 65.0, &[]);
         assert_eq!(first, folder.join("My Film 1-05.png"));
         std::fs::write(&first, b"x").expect("written");
-        assert_eq!(free_picture_name(&folder, Path::new("My Film.mkv"), 65.0), folder.join("My Film 1-05 (2).png"));
+        assert_eq!(free_picture_name(&folder, Path::new("My Film.mkv"), 65.0, &[]), folder.join("My Film 1-05 (2).png"));
+        let second = [folder.join("My Film 1-05 (2).png")];
+        assert_eq!(free_picture_name(&folder, Path::new("My Film.mkv"), 65.0, &second), folder.join("My Film 1-05 (3).png"), "not written yet");
         std::fs::remove_dir_all(&folder).expect("tidy up");
     }
 }

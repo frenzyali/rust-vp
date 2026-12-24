@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-24 — Claude B (where pictures are saved)
+**Done (PR):** from the review of #114: Windows is asked for the real Pictures folder (OneDrive moves it), the message shows the folder, and two pictures in the same second no longer get one name. **Not verified:** not tried on Windows; type-checked for it.
+
 ## 2026-12-24 — Claude B (controls for six player features, issue 107)
 **Done (PR):** Audio menu: clear voices (remembered) and sound delay (kept per file). Picture menu: fill (remembered), shape, zoom, save picture (`.png` in `Pictures\rust-vp`, never over an existing file). Repeat section and Chapters menus, marks on the seek bar, chapter title in the hover label. Keys `A` `Z` `C` `B` `Page Up` `Page Down`. A failed picture no longer drops a file from the recent list. New file `ui/extras.rs`, 4 new tests; tried on Linux (virtual screen). **Not verified:** anything on Windows; the picture was mostly black on the virtual screen (on main too), so fill, shape and zoom were hardly seen there.
 

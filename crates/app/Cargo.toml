@@ -21,7 +21,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Media keys in the background: Windows' System Media Transport Controls (see media_keys.rs).
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows = { version = "0.101.0", features = ["Foundation", "Media", "Win32_System_WinRT"] }
+windows = { version = "0.101.0", features = ["Foundation", "Media", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell"] }
 
 [build-dependencies]
 # Puts the app icon into the Windows .exe file itself (see build.rs).

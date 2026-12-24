@@ -28,8 +28,8 @@ use crate::online::{self, Hit};
 use crate::playlist::Playlist;
 use crate::settings::{self, ResumeEntry, Saver, Settings};
 use crate::window;
-use extras::Extra;
 use actions::{Action, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
+use extras::Extra;
 use sleep::Sleep;
 
 /// Seconds a plain arrow key seeks; with Shift it is the long jump.
@@ -662,8 +662,8 @@ impl App {
                 }
             }
             self.hardware = player.hardware_decoder();
-            if player.take_saved_picture().is_some() {
-                self.extras.say("Picture saved in Pictures, folder rust-vp");
+            if let Some(folder) = player.take_saved_picture().as_deref().and_then(Path::parent) {
+                self.extras.say(format!("Picture saved in {}", folder.display()));
             }
         }
         if settings_changed {
@@ -1362,8 +1362,8 @@ impl eframe::App for App {
                                 audio: &self.audio,
                                 subtitles: &self.subtitles,
                                 hardware: self.hardware.as_deref(),
-                        chapters,
-                        section_start: self.extras.section_start,
+                                chapters,
+                                section_start: self.extras.section_start,
                             };
                             pending.extend(controls::show(ui, state.as_ref(), &mut self.controls, &info));
                         });
