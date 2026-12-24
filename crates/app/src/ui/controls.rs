@@ -62,21 +62,14 @@ pub struct PlaylistInfo<'a> {
     pub update_check: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut ControlsState, list: &PlaylistInfo<'_>) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let default = PlaybackState::default();
-    let st = state.unwrap_or(&default);
-    let has_player = state.is_some();
-    let loaded = st.file.is_some();
+/// The seek bar with the two times.
+fn seek_row(ui: &mut egui::Ui, st: &PlaybackState, ctl: &mut ControlsState, actions: &mut Vec<Action>) {
     // duration == 0.0 means "unknown / nothing loaded" (player contract).
-    let can_seek = loaded && st.duration > 0.0;
-
+    let can_seek = st.file.is_some() && st.duration > 0.0;
     ctl.hover = None;
     let live = if st.duration > 0.0 { (st.position / st.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let mut fraction = ctl.seek_preview.unwrap_or(live);
-    let mut volume = st.volume as f32;
 
-    ui.add_space(6.0);
     ui.spacing_mut().slider_width = ui.available_width() - 110.0;
     ui.horizontal(|ui| {
         ui.label(format_time(f64::from(fraction) * st.duration));
@@ -109,6 +102,49 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
         }
         ui.label(format_time(st.duration));
     });
+}
+
+/// The few controls that fit over the mini player.
+pub fn show_mini(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut ControlsState) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let default = PlaybackState::default();
+    let st = state.unwrap_or(&default);
+    let loaded = st.file.is_some();
+    let mut volume = st.volume as f32;
+
+    seek_row(ui, st, ctl, &mut actions);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(loaded, egui::Button::new(if st.paused { "Play" } else { "Pause" })).clicked() {
+            actions.push(Action::TogglePause);
+        }
+        if ui.add_enabled(state.is_some(), egui::Button::new(if st.muted { "Unmute" } else { "Mute" })).clicked() {
+            actions.push(Action::ToggleMute);
+        }
+        ui.spacing_mut().slider_width = 80.0;
+        let vol = ui.add_enabled(state.is_some(), egui::Slider::new(&mut volume, 0.0..=150.0).show_value(false));
+        if vol.changed() {
+            actions.push(Action::SetVolume(f64::from(volume)));
+        }
+        if vol.has_focus() && !vol.is_pointer_button_down_on() {
+            vol.surrender_focus();
+        }
+        if ui.button("Full size").on_hover_text("Leave the mini player (T)").clicked() {
+            actions.push(Action::ToggleMini);
+        }
+    });
+    actions
+}
+
+pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut ControlsState, list: &PlaylistInfo<'_>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let default = PlaybackState::default();
+    let st = state.unwrap_or(&default);
+    let has_player = state.is_some();
+    let loaded = st.file.is_some();
+    let mut volume = st.volume as f32;
+
+    ui.add_space(6.0);
+    seek_row(ui, st, ctl, &mut actions);
     ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(has_player, egui::Button::new("Open")).clicked() {
             actions.push(Action::OpenDialog);
@@ -269,6 +305,9 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
         }
         if ui.button("Fullscreen").clicked() {
             actions.push(Action::ToggleFullscreen);
+        }
+        if ui.button("Mini").on_hover_text("Small window that stays on top (T)").clicked() {
+            actions.push(Action::ToggleMini);
         }
         ui.menu_button("Updates", |ui| {
             let mut on = list.update_check;

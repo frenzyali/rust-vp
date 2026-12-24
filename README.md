@@ -95,6 +95,7 @@ Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole f
 | `↑` `↓` | volume ± 5 % |
 | `M` | mute |
 | `F`, `Esc` | fullscreen, leave fullscreen |
+| `T` | mini player: a small window that stays on top (again, or `Esc`, to go back) |
 | `N`, `P` | next, previous file |
 | `G`, `H` | subtitles 0.1 s earlier / later (hold `Shift` for 1 s) |
 | `[` `]` `=` | slower, faster, normal speed |

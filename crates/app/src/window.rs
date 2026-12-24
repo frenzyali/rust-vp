@@ -6,7 +6,7 @@ use crate::settings::WindowState;
 
 /// The size of a new window, and the smallest size a window can be made.
 const DEFAULT_SIZE: [f32; 2] = [1100.0, 650.0];
-const MIN_SIZE: [f32; 2] = [640.0, 360.0];
+pub const MIN_SIZE: [f32; 2] = [640.0, 360.0];
 
 /// The window as it should open: where it was last time, if that is still sensible.
 pub fn viewport(saved: Option<&WindowState>) -> ViewportBuilder {
@@ -40,7 +40,7 @@ pub fn current(info: &ViewportInfo, previous: Option<&WindowState>) -> Option<Wi
 }
 
 #[cfg(windows)]
-fn shows_on_a_monitor(w: &WindowState) -> bool {
+pub fn shows_on_a_monitor(w: &WindowState) -> bool {
     #[repr(C)]
     struct Rect {
         left: i32,
@@ -68,7 +68,7 @@ fn shows_on_a_monitor(w: &WindowState) -> bool {
 
 /// Without Windows there is no cheap way to ask: trust the saved position.
 #[cfg(not(windows))]
-fn shows_on_a_monitor(_: &WindowState) -> bool {
+pub fn shows_on_a_monitor(_: &WindowState) -> bool {
     true
 }
 

@@ -8,6 +8,7 @@
 mod actions;
 mod controls;
 mod folder;
+mod mini;
 mod playlist_panel;
 mod sleep;
 mod theme;
@@ -63,6 +64,8 @@ const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(1000);
 const FULLSCREEN_IDLE: Duration = Duration::from_millis(2500);
 /// ...unless the pointer is this close to the bottom edge (points).
 const FULLSCREEN_BOTTOM_ZONE: f32 = 150.0;
+/// The same for the mini player.
+const MINI_BOTTOM_ZONE: f32 = 70.0;
 /// Percent per mouse-wheel notch over the picture.
 const WHEEL_VOLUME_STEP: f64 = 5.0;
 
@@ -156,6 +159,8 @@ pub struct App {
     next_episode: Option<folder::Lookup>,
     /// The sleep timer. Not kept after the app is closed.
     sleep: Sleep,
+    /// The small always-on-top window.
+    mini: mini::Mini,
 }
 
 /// How often the position of the playing file is remembered.
@@ -213,6 +218,7 @@ impl App {
             one_file_opened: files.len() == 1,
             next_episode: None,
             sleep: Sleep::Off,
+            mini: mini::Mini::default(),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
             shown_title: String::new(),
@@ -774,6 +780,7 @@ impl App {
             if i.key_pressed(egui::Key::S) { out.push(Action::ToggleShuffle); }
             if i.key_pressed(egui::Key::R) { out.push(Action::CycleRepeat); }
             if i.key_pressed(egui::Key::F) { out.push(Action::ToggleFullscreen); }
+            if i.key_pressed(egui::Key::T) { out.push(Action::ToggleMini); }
             if i.key_pressed(egui::Key::Escape) { out.push(Action::ExitFullscreen); }
         });
         out
@@ -788,9 +795,19 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
+    fn leave_mini(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        for command in self.mini.leave(ctx.pixels_per_point(), fullscreen) {
+            ctx.send_viewport_cmd(command);
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // Window-level actions work even when the player failed to start.
         match action {
+            // From the mini player, F goes to fullscreen and Esc or T go back.
+            Action::ToggleFullscreen if self.mini.is_on() => return self.leave_mini(ctx, true),
+            Action::ToggleMini | Action::ExitFullscreen if self.mini.is_on() => return self.leave_mini(ctx, false),
+            Action::ToggleMini => return self.mini.enter(&ctx.input(|i| i.viewport().clone())),
             Action::ToggleFullscreen => return Self::set_fullscreen(ctx, !Self::is_fullscreen(ctx)),
             Action::ExitFullscreen => {
                 if Self::is_fullscreen(ctx) {
@@ -1106,7 +1123,8 @@ impl App {
             | Action::ToggleUpdateCheck
             | Action::CheckForUpdate
             | Action::OpenReleasePage
-            | Action::DismissUpdate => {}
+            | Action::DismissUpdate
+            | Action::ToggleMini => {}
         }
     }
 }
@@ -1166,7 +1184,16 @@ impl eframe::App for App {
 
         // Remember where the window is, once it has stopped moving.
         let info = ctx.input(|i| i.viewport().clone());
-        if let Some(now) = window::current(&info, self.settings.window.as_ref())
+        let video = state.as_ref().and_then(|st| st.video_size);
+        for command in self.mini.tick(&info, ctx.pixels_per_point(), video, Instant::now()) {
+            ctx.send_viewport_cmd(command);
+        }
+        // Keep looking until the window has arrived, going in or coming back.
+        if matches!(self.mini, mini::Mini::Entering(..)) || (!self.mini.is_on() && self.mini.hides_window()) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if !self.mini.hides_window()
+            && let Some(now) = window::current(&info, self.settings.window.as_ref())
             && window::moved(self.settings.window.as_ref(), &now)
         {
             self.settings.window = Some(now);
@@ -1248,17 +1275,19 @@ impl eframe::App for App {
         }
         pending.extend(self.online_window(&ctx));
         let fullscreen = Self::is_fullscreen(&ctx);
-        if !fullscreen {
-            pending.extend(self.updates.bar(ui));
-        }
         // Fullscreen: the controls float over the picture, shown while the mouse moves, while it
         // is near the bottom edge, or while a menu is open.
-        let near_bottom = pointer.is_some_and(|p| p.y > ctx.content_rect().bottom() - FULLSCREEN_BOTTOM_ZONE);
-        let controls_visible = !fullscreen
-            || near_bottom
-            || ctx.any_popup_open()
-            || self.last_pointer_move.elapsed() < FULLSCREEN_IDLE;
-        if fullscreen {
+        let mini = self.mini.is_on();
+        // The mini player floats its controls the same way, but only while the pointer is on it.
+        let floating = fullscreen || mini;
+        if !floating {
+            pending.extend(self.updates.bar(ui));
+        }
+        let zone = if mini { MINI_BOTTOM_ZONE } else { FULLSCREEN_BOTTOM_ZONE };
+        let near_bottom = pointer.is_some_and(|p| p.y > ctx.content_rect().bottom() - zone);
+        let recently_moved = self.last_pointer_move.elapsed() < FULLSCREEN_IDLE && (!mini || pointer.is_some());
+        let controls_visible = !floating || near_bottom || ctx.any_popup_open() || recently_moved;
+        if floating {
             if controls_visible {
                 // Look again when the idle time is up, even if nothing else wakes the window.
                 ctx.request_repaint_after(FULLSCREEN_IDLE);
@@ -1269,6 +1298,10 @@ impl eframe::App for App {
                     .show(&ctx, |ui| {
                         egui::Frame::new().fill(egui::Color32::from_black_alpha(215)).inner_margin(8.0).show(ui, |ui| {
                             ui.set_width(width - 16.0);
+                            if mini {
+                                pending.extend(controls::show_mini(ui, state.as_ref(), &mut self.controls));
+                                return;
+                            }
                             let info = controls::PlaylistInfo {
                                 has_items: !self.playlist.is_empty(),
                                 shuffle: self.playlist.shuffle(),
@@ -1291,7 +1324,7 @@ impl eframe::App for App {
                 ctx.set_cursor_icon(egui::CursorIcon::None);
             }
         }
-        if !fullscreen {
+        if !floating {
             egui::Panel::bottom("controls")
                 .resizable(false)
                 .show(ui, |ui| {
@@ -1317,7 +1350,7 @@ impl eframe::App for App {
                     .size_range(220.0..=450.0)
                     .show(ui, |ui| pending.extend(playlist_panel::show(ui, &self.playlist)));
             }
-        } else {
+        } else if !controls_visible {
             // Controls hidden (fullscreen): a half-finished seek drag must not fire later.
             self.controls.seek_preview = None;
         }
@@ -1328,7 +1361,12 @@ impl eframe::App for App {
                 player.paint(ui, rect);
             }
             // Double-click the picture: fullscreen on / off. Mouse wheel over it: volume.
-            let picture = ui.interact(rect, egui::Id::unique("picture"), egui::Sense::click());
+            // The mini player can also be moved by dragging the picture.
+            let sense = if mini { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+            let picture = ui.interact(rect, egui::Id::unique("picture"), sense);
+            if mini && picture.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             if picture.double_clicked() {
                 pending.push(Action::ToggleFullscreen);
             }
