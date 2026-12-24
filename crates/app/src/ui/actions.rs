@@ -85,6 +85,8 @@ pub enum Action {
     ExitFullscreen,
     /// The small window that stays on top, on or off.
     ToggleMini,
+    /// Sound, picture, chapter and repeat controls (see `extras.rs`).
+    Extra(super::extras::Extra),
 }
 
 pub use crate::media::{SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};

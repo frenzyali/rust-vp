@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 
-use rust_vp_player::{SPEED_MAX, SPEED_MIN, SUBTITLE_DELAY_MAX, SUBTITLE_DELAY_MIN, SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN};
+use rust_vp_player::{SPEED_MAX, SPEED_MIN, AUDIO_DELAY_MAX, AUDIO_DELAY_MIN, SUBTITLE_DELAY_MAX, SUBTITLE_DELAY_MIN, SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -37,7 +37,7 @@ fn same_path_with(a: &str, b: &str, ignore_case: bool) -> bool {
 
 /// The keys this version knows. Anything else in the file (written by a newer version) is kept.
 const KNOWN_KEYS: &[&str] =
-    &["volume", "muted", "speed", "subtitle_scale", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
+    &["volume", "muted", "speed", "subtitle_scale", "clear_voices", "fill", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
         "online_language", "subdl_key", "update_check", "update_checked", "update_latest"];
 
 /// Where one file was left off.
@@ -49,6 +49,9 @@ pub struct ResumeEntry {
     /// so a file whose subtitles were never moved looks the same as before.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub subtitle_delay: f64,
+    /// How far the sound of this file was shifted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audio_delay: f64,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -99,6 +102,10 @@ pub struct Settings {
     pub speed: f64,
     /// Subtitle text size factor (1.0 = normal).
     pub subtitle_scale: f64,
+    /// "Clear voices" is on.
+    pub clear_voices: bool,
+    /// The picture is cropped to fill the window.
+    pub fill: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     /// A file opened on its own is followed by the next one of its folder.
@@ -132,6 +139,8 @@ impl Default for Settings {
             muted: false,
             speed: 1.0,
             subtitle_scale: 1.0,
+            clear_voices: false,
+            fill: false,
             shuffle: false,
             repeat: Repeat::Off,
             next_in_folder: true,
@@ -160,6 +169,8 @@ impl Settings {
             muted: object.get("muted").and_then(Value::as_bool).unwrap_or(defaults.muted),
             speed: object.get("speed").and_then(Value::as_f64).unwrap_or(defaults.speed),
             subtitle_scale: object.get("subtitle_scale").and_then(Value::as_f64).unwrap_or(defaults.subtitle_scale),
+            clear_voices: object.get("clear_voices").and_then(Value::as_bool).unwrap_or(false),
+            fill: object.get("fill").and_then(Value::as_bool).unwrap_or(false),
             shuffle: object.get("shuffle").and_then(Value::as_bool).unwrap_or(defaults.shuffle),
             repeat: object
                 .get("repeat")
@@ -207,6 +218,8 @@ impl Settings {
         object.insert("muted".into(), self.muted.into());
         object.insert("speed".into(), self.speed.into());
         object.insert("subtitle_scale".into(), self.subtitle_scale.into());
+        object.insert("clear_voices".into(), self.clear_voices.into());
+        object.insert("fill".into(), self.fill.into());
         object.insert("shuffle".into(), self.shuffle.into());
         object.insert("repeat".into(), serde_json::to_value(self.repeat).unwrap_or(Value::Null));
         object.insert("next_in_folder".into(), self.next_in_folder.into());
@@ -261,14 +274,15 @@ impl Settings {
             return self.forget_position(path);
         }
         // A file that is already known keeps its subtitle shift when its place moves.
-        let mut subtitle_delay = 0.0;
+        let (mut subtitle_delay, mut audio_delay) = (0.0, 0.0);
         if let Some(index) = self.resume.iter().position(|e| same_path(&e.path, path)) {
             if (self.resume[index].seconds - position).abs() < 1.0 {
                 return false;
             }
-            subtitle_delay = self.resume.remove(index).subtitle_delay;
+            let old = self.resume.remove(index);
+            (subtitle_delay, audio_delay) = (old.subtitle_delay, old.audio_delay);
         }
-        self.resume.insert(0, ResumeEntry { path: path.to_owned(), seconds: position, subtitle_delay });
+        self.resume.insert(0, ResumeEntry { path: path.to_owned(), seconds: position, subtitle_delay, audio_delay });
         self.resume.truncate(MAX_RESUME);
         true
     }
@@ -282,6 +296,16 @@ impl Settings {
             return false;
         }
         entry.subtitle_delay = delay;
+        true
+    }
+
+    /// The same for the sound shift.
+    pub fn record_audio_delay(&mut self, path: &str, delay: f64) -> bool {
+        let Some(entry) = self.resume.iter_mut().find(|e| same_path(&e.path, path)) else { return false };
+        if !delay.is_finite() || (entry.audio_delay - delay).abs() < 0.001 {
+            return false;
+        }
+        entry.audio_delay = delay;
         true
     }
 
@@ -302,6 +326,7 @@ impl Settings {
         self.resume.truncate(MAX_RESUME);
         for entry in &mut self.resume {
             entry.subtitle_delay = in_range(entry.subtitle_delay, SUBTITLE_DELAY_MIN, SUBTITLE_DELAY_MAX, 0.0);
+            entry.audio_delay = in_range(entry.audio_delay, AUDIO_DELAY_MIN, AUDIO_DELAY_MAX, 0.0);
         }
     }
 }
@@ -448,6 +473,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_shift_is_kept_per_file_and_survives_a_new_place() {
+        let mut s = Settings { clear_voices: true, fill: true, ..Settings::default() };
+        assert!(!s.record_audio_delay("a.mkv", 0.4), "nothing is kept for this file yet");
+        assert!(s.record_position("a.mkv", 300.0, 6000.0));
+        assert!(s.record_audio_delay("a.mkv", 0.4) && s.record_subtitle_delay("a.mkv", 1.2));
+        assert!(!s.record_audio_delay("a.mkv", f64::NAN));
+        assert!(s.record_position("a.mkv", 400.0, 6000.0));
+        let back = Settings::from_json(&s.to_json()).expect("an object");
+        assert_eq!(back.resume_for("a.mkv").map(|e| (e.audio_delay, e.subtitle_delay)), Some((0.4, 1.2)));
+        assert!(back.clear_voices && back.fill);
+    }
+
+    #[test]
     fn recent_files_are_unique_newest_first_and_capped() {
         let mut s = Settings::default();
         for i in 0..15 {
@@ -501,7 +539,7 @@ mod tests {
         assert!(!s.record_subtitle_delay("a.mkv", 1.2), "the same shift is no change");
         assert!(!s.record_subtitle_delay("a.mkv", f64::NAN), "nonsense changes nothing");
         assert!(s.record_position("a.mkv", 300.0, 3600.0));
-        let kept = ResumeEntry { path: "a.mkv".into(), seconds: 300.0, subtitle_delay: 1.2 };
+        let kept = ResumeEntry { path: "a.mkv".into(), seconds: 300.0, subtitle_delay: 1.2, audio_delay: 0.0 };
         assert_eq!(s.resume_for("a.mkv"), Some(&kept), "the shift moves along with the place");
         assert!(s.record_subtitle_delay("a.mkv", 0.0), "the shift was taken back");
         assert_eq!(s.resume_for("a.mkv").map(|e| e.subtitle_delay), Some(0.0));
@@ -652,7 +690,7 @@ mod tests {
         assert_eq!(s.repeat, Repeat::Off);
         assert!(s.muted, "the good field is kept");
         assert_eq!(s.recent, vec!["a.mkv".to_owned(), "b.mkv".to_owned()]);
-        assert_eq!(s.resume, vec![ResumeEntry { path: "b.mkv".into(), seconds: 30.0, subtitle_delay: 0.0 }]);
+        assert_eq!(s.resume, vec![ResumeEntry { path: "b.mkv".into(), seconds: 30.0, subtitle_delay: 0.0, audio_delay: 0.0 }]);
         assert!(loaded.saving_allowed && loaded.problem.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

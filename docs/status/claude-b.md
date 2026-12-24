@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-24 — Claude B (controls for six player features, issue 107)
+**Done (PR):** Audio menu: clear voices (remembered) and sound delay (kept per file). Picture menu: fill (remembered), shape, zoom, save picture (`.png` in `Pictures\rust-vp`, never over an existing file). Repeat section and Chapters menus, marks on the seek bar, chapter title in the hover label. Keys `A` `Z` `C` `B` `Page Up` `Page Down`. A failed picture no longer drops a file from the recent list. New file `ui/extras.rs`, 4 new tests; tried on Linux (virtual screen). **Not verified:** anything on Windows; the picture was mostly black on the virtual screen (on main too), so fill, shape and zoom were hardly seen there.
+
 ## 2026-12-23 — Claude B (media keys in the background, issue 105)
 **Done (PR):** play/pause, stop, next and previous keys work while the window is in the background or minimised, through Windows' media controls (new dependency: Microsoft's `windows` crate, Windows builds only), and the Windows media box shows the file name and playing/paused. The player's news (file loaded, end of file) is now handled in `App::logic`, which also runs while the window is hidden. README: privacy line added. **Not verified:** nothing tried on a Windows PC; built and linted for Linux and cross-checked for Windows.
 

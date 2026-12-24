@@ -7,6 +7,7 @@
 
 mod actions;
 mod controls;
+mod extras;
 mod folder;
 mod mini;
 mod playlist_panel;
@@ -19,7 +20,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use rust_vp_player::{Player, PlayerError, PlayerEvent, Track, VOLUME_MAX, VOLUME_MIN};
+use rust_vp_player::{Chapter, Player, PlayerError, PlayerEvent, Track, VOLUME_MAX, VOLUME_MIN};
 
 use crate::media;
 use crate::media_keys::{MediaKeys, NowPlaying};
@@ -27,6 +28,7 @@ use crate::online::{self, Hit};
 use crate::playlist::Playlist;
 use crate::settings::{self, ResumeEntry, Saver, Settings};
 use crate::window;
+use extras::Extra;
 use actions::{Action, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
 use sleep::Sleep;
 
@@ -161,6 +163,8 @@ pub struct App {
     sleep: Sleep,
     /// The small always-on-top window.
     mini: mini::Mini,
+    /// Short messages and the half-set section to repeat.
+    extras: extras::Extras,
 }
 
 /// How often the position of the playing file is remembered.
@@ -219,6 +223,7 @@ impl App {
             next_episode: None,
             sleep: Sleep::Off,
             mini: mini::Mini::default(),
+            extras: extras::Extras::default(),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
             shown_title: String::new(),
@@ -247,6 +252,8 @@ impl App {
             player.set_muted(app.settings.muted);
             player.set_speed(app.settings.speed);
             player.set_subtitle_scale(app.settings.subtitle_scale);
+            player.set_clear_voices(app.settings.clear_voices);
+            player.set_fill(app.settings.fill);
         }
         if app.updates.automatic(&cc.egui_ctx, &mut app.settings) {
             app.persist();
@@ -270,6 +277,11 @@ impl App {
         if !force && self.last_position_save.elapsed() < POSITION_SAVE_EVERY {
             return;
         }
+        // While another file is being opened the sound delay is already back at 0, but the rest still
+        // belongs to the old file (its place was kept just before).
+        if self.opening.is_some() {
+            return;
+        }
         self.last_position_save = Instant::now();
         let Ok(player) = &self.player else { return };
         let state = player.state();
@@ -288,7 +300,8 @@ impl App {
         }
         let moved = self.settings.record_position(&file, state.position, state.duration);
         // The subtitle shift is kept with the place, so the place is noted first.
-        let shifted = self.settings.record_subtitle_delay(&file, state.subtitle_delay);
+        let shifted = self.settings.record_subtitle_delay(&file, state.subtitle_delay)
+            | self.settings.record_audio_delay(&file, state.audio_delay);
         if moved || shifted {
             self.persist();
         }
@@ -299,6 +312,7 @@ impl App {
     fn play(&mut self, path: &Path, chosen: bool) {
         self.notice = None;
         self.finished = false;
+        self.extras.section_start = None;
         // Keep where the file we are leaving was, before the numbers change.
         self.remember_position(true);
         if self.player.is_ok() {
@@ -361,7 +375,10 @@ impl App {
     fn seek_preview(&mut self, ctx: &egui::Context) {
         let Some(hover) = self.controls.hover.take() else { return };
         let mut size = None;
+        let mut chapter = None;
         if let Ok(player) = &mut self.player {
+            let chapters = player.chapters();
+            chapter = extras::chapter_at(chapters, hover.seconds).map(|index| extras::chapter_name(chapters, index));
             player.request_thumbnail(hover.seconds);
             if let Some(picture) = player.thumbnail() {
                 size = Some(egui::vec2(picture.width as f32, picture.height as f32));
@@ -376,7 +393,7 @@ impl App {
                 }
             }
         }
-        let width = size.map_or(70.0, |s| s.x) + 16.0;
+        let width = size.map_or(if chapter.is_some() { 160.0 } else { 70.0 }, |s| s.x) + 16.0;
         let screen = ctx.content_rect();
         let x = hover.x.clamp(screen.left() + width / 2.0, (screen.right() - width / 2.0).max(screen.left() + width / 2.0));
         let texture = size.and_then(|s| self.preview_texture.as_ref().map(|(_, t)| (t, s)));
@@ -392,6 +409,9 @@ impl App {
                             ui.add(egui::Image::new(egui::load::SizedTexture::new(texture.id(), size)));
                         }
                         ui.label(controls::format_time(hover.seconds));
+                        if let Some(name) = &chapter {
+                            ui.add(egui::Label::new(name).truncate());
+                        }
                     });
                 });
             });
@@ -620,6 +640,8 @@ impl App {
                         // The subtitle found beside the video could not be read: skip it quietly.
                         self.auto_subtitle = None;
                     }
+                    // A picture that fails says nothing about the file being opened.
+                    PlayerEvent::Error(text) if text.starts_with("The picture could not be saved") => self.notice = Some(text),
                     PlayerEvent::Error(text) => {
                         self.notice = Some(text);
                         // The file being opened could not be played: do not keep offering it, and
@@ -640,6 +662,9 @@ impl App {
                 }
             }
             self.hardware = player.hardware_decoder();
+            if player.take_saved_picture().is_some() {
+                self.extras.say("Picture saved in Pictures, folder rust-vp");
+            }
         }
         if settings_changed {
             self.persist();
@@ -648,6 +673,7 @@ impl App {
             self.notice = None;
             self.opening = None;
             self.audio_auto = true;
+            self.extras.section_start = None;
             if let Ok(player) = &mut self.player {
                 self.loaded_file = player.state().file.map(|f| f.to_string_lossy().into_owned());
                 // A picture of the previous file must never show for the new one.
@@ -661,6 +687,10 @@ impl App {
                 let delay = resumed.as_ref().map_or(0.0, |entry| entry.subtitle_delay);
                 if player.state().subtitle_delay != delay {
                     player.set_subtitle_delay(delay);
+                }
+                let delay = resumed.as_ref().map_or(0.0, |entry| entry.audio_delay);
+                if player.state().audio_delay != delay {
+                    player.set_audio_delay(delay);
                 }
                 // A subtitle given with the drop wins; otherwise look for one next to the video,
                 // named like it. The folder is read on a worker thread (it may be a slow drive).
@@ -780,6 +810,12 @@ impl App {
             if i.key_pressed(egui::Key::S) { out.push(Action::ToggleShuffle); }
             if i.key_pressed(egui::Key::R) { out.push(Action::CycleRepeat); }
             if i.key_pressed(egui::Key::F) { out.push(Action::ToggleFullscreen); }
+            if i.key_pressed(egui::Key::A) { out.push(Action::Extra(Extra::StepShape)); }
+            if i.key_pressed(egui::Key::Z) { out.push(Action::Extra(Extra::StepZoom)); }
+            if i.key_pressed(egui::Key::C) { out.push(Action::Extra(Extra::SavePicture)); }
+            if i.key_pressed(egui::Key::B) { out.push(Action::Extra(Extra::StepSection)); }
+            if i.key_pressed(egui::Key::PageDown) { out.push(Action::Extra(Extra::NextChapter)); }
+            if i.key_pressed(egui::Key::PageUp) { out.push(Action::Extra(Extra::PreviousChapter)); }
             if i.key_pressed(egui::Key::T) { out.push(Action::ToggleMini); }
             if i.key_pressed(egui::Key::Escape) { out.push(Action::ExitFullscreen); }
         });
@@ -1035,10 +1071,12 @@ impl App {
             Action::CheckForUpdate => return self.updates.check_now(ctx),
             Action::OpenReleasePage => return self.updates.open_page(),
             Action::DismissUpdate => return self.updates.dismiss(),
+            Action::Extra(extra) => return self.apply_extra(extra),
             _ => {}
         }
         if matches!(action, Action::Stop) {
             self.remember_position(true);
+            self.extras.section_start = None;
         }
         let Ok(player) = &mut self.player else { return };
         // Keys must not poke the player when nothing is loaded (the buttons are greyed out then).
@@ -1124,6 +1162,7 @@ impl App {
             | Action::CheckForUpdate
             | Action::OpenReleasePage
             | Action::DismissUpdate
+            | Action::Extra(_)
             | Action::ToggleMini => {}
         }
     }
@@ -1225,11 +1264,15 @@ impl eframe::App for App {
                 || st.muted != self.settings.muted
                 || (st.speed - self.settings.speed).abs() > 0.001
                 || (st.subtitle_scale - self.settings.subtitle_scale).abs() > 0.001
+                || st.clear_voices != self.settings.clear_voices
+                || st.fill != self.settings.fill
             {
                 self.settings.volume = st.volume;
                 self.settings.muted = st.muted;
                 self.settings.speed = st.speed;
                 self.settings.subtitle_scale = st.subtitle_scale;
+                self.settings.clear_voices = st.clear_voices;
+                self.settings.fill = st.fill;
                 self.persist();
             }
         }
@@ -1287,6 +1330,10 @@ impl eframe::App for App {
         let near_bottom = pointer.is_some_and(|p| p.y > ctx.content_rect().bottom() - zone);
         let recently_moved = self.last_pointer_move.elapsed() < FULLSCREEN_IDLE && (!mini || pointer.is_some());
         let controls_visible = !floating || near_bottom || ctx.any_popup_open() || recently_moved;
+        let chapters: &[Chapter] = self.player.as_ref().map_or(&[], Player::chapters);
+        self.controls.chapter_marks = chapters.iter().map(|c| c.start).collect();
+        let section = state.as_ref().and_then(|st| st.loop_range).map(|(a, b)| vec![a, b]);
+        self.controls.section_marks = section.unwrap_or_else(|| self.extras.section_start.into_iter().collect());
         if floating {
             if controls_visible {
                 // Look again when the idle time is up, even if nothing else wakes the window.
@@ -1315,6 +1362,8 @@ impl eframe::App for App {
                                 audio: &self.audio,
                                 subtitles: &self.subtitles,
                                 hardware: self.hardware.as_deref(),
+                        chapters,
+                        section_start: self.extras.section_start,
                             };
                             pending.extend(controls::show(ui, state.as_ref(), &mut self.controls, &info));
                         });
@@ -1341,6 +1390,8 @@ impl eframe::App for App {
                         audio: &self.audio,
                         subtitles: &self.subtitles,
                         hardware: self.hardware.as_deref(),
+                        chapters,
+                        section_start: self.extras.section_start,
                     };
                     pending.extend(controls::show(ui, state.as_ref(), &mut self.controls, &info));
                 });
@@ -1382,6 +1433,7 @@ impl eframe::App for App {
         });
 
         self.seek_preview(&ctx);
+        self.extras.show_message(&ctx);
         for action in pending {
             self.apply(&ctx, action);
         }

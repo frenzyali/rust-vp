@@ -1,8 +1,9 @@
 //! Bottom controls bar. Text labels on purpose: egui's built-in fonts lack the media glyphs
 //! (they show as boxes). It shows the player's real state and returns what the user asked for.
 use eframe::egui;
-use rust_vp_player::PlaybackState;
+use rust_vp_player::{Chapter, PlaybackState};
 
+use super::extras;
 use super::sleep::{Sleep, SleepChoice};
 use super::actions::{Action, SPEEDS, SUBTITLE_DELAY_STEP, SUBTITLE_SCALE_STEP, delay_label, seek_commit, speed_label, track_label};
 use rust_vp_player::Track;
@@ -22,6 +23,10 @@ pub struct ControlsState {
     pub seek_preview: Option<f32>,
     /// Set every frame by `show` while the pointer is over (or dragging on) the seek bar.
     pub hover: Option<SeekHover>,
+    /// Moments marked on the seek bar, set by the app every frame: chapter starts, and the
+    /// ends of the section to repeat.
+    pub chapter_marks: Vec<f64>,
+    pub section_marks: Vec<f64>,
 }
 
 /// Where the pointer is on the seek bar, for the picture preview above it.
@@ -60,6 +65,9 @@ pub struct PlaylistInfo<'a> {
     pub panel_open: bool,
     /// "Tell me when a new version is out" is on.
     pub update_check: bool,
+    pub chapters: &'a [Chapter],
+    /// Start of a section whose end is not set yet.
+    pub section_start: Option<f64>,
 }
 
 /// The seek bar with the two times.
@@ -74,6 +82,19 @@ fn seek_row(ui: &mut egui::Ui, st: &PlaybackState, ctl: &mut ControlsState, acti
     ui.horizontal(|ui| {
         ui.label(format_time(f64::from(fraction) * st.duration));
         let seek = ui.add_enabled(can_seek, egui::Slider::new(&mut fraction, 0.0..=1.0).show_value(false));
+        if st.duration > 0.0 {
+            // The handle's centre travels between these, not between the edges of the widget.
+            let inset = seek.rect.height() / 2.5;
+            let (left, width) = (seek.rect.left() + inset, seek.rect.width() - 2.0 * inset);
+            let marks = ctl.chapter_marks.iter().map(|&t| (t, ui.visuals().text_color(), 4.0));
+            let marks = marks.chain(ctl.section_marks.iter().map(|&t| (t, egui::Color32::from_rgb(255, 190, 60), 8.0)));
+            for (time, color, half) in marks {
+                if time > 0.0 && time <= st.duration {
+                    let x = left + width * (time / st.duration) as f32;
+                    ui.painter().vline(x, seek.rect.center().y - half..=seek.rect.center().y + half, egui::Stroke::new(2.0, color));
+                }
+            }
+        }
         if seek.changed() {
             ctl.seek_preview = Some(fraction);
         }
@@ -202,7 +223,10 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
             });
         });
         ui.add_enabled_ui(loaded, |ui| {
-            ui.menu_button("Audio", |ui| {
+            // Closes only when clicking outside: the Delay, Size and picture buttons can be pressed
+            // repeatedly. The entries that must close a menu call `ui.close()` themselves.
+            let keep_open = || egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::MenuButton::new("Audio").config(keep_open()).ui(ui, |ui| {
                 if ui.selectable_label(list.audio_auto, "Automatic").clicked() {
                     actions.push(Action::SelectAudio(None));
                     ui.close();
@@ -213,11 +237,9 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
                         ui.close();
                     }
                 }
+                extras::audio_rows(ui, st, &mut actions);
             });
-            // Closes only when clicking outside: the Delay and Size buttons can be pressed repeatedly.
-            // The entries that must close it (a track, loading a file) call `ui.close()` themselves.
-            let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-            egui::containers::menu::MenuButton::new("Subtitles").config(keep_open).ui(ui, |ui| {
+            egui::containers::menu::MenuButton::new("Subtitles").config(keep_open()).ui(ui, |ui| {
                 if ui.selectable_label(!list.subtitles.iter().any(|t| t.selected), "Off").clicked() {
                     actions.push(Action::SelectSubtitle(None));
                     ui.close();
@@ -278,6 +300,16 @@ pub fn show(ui: &mut egui::Ui, state: Option<&PlaybackState>, ctl: &mut Controls
                     });
                 }
             });
+        });
+        ui.add_enabled_ui(loaded, |ui| {
+            let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::MenuButton::new("Picture").config(keep_open).ui(ui, |ui| {
+                extras::picture_menu(ui, st, &mut actions);
+            });
+            ui.menu_button("Repeat section", |ui| extras::section_menu(ui, st, list.section_start, &mut actions));
+            if !list.chapters.is_empty() {
+                ui.menu_button("Chapters", |ui| extras::chapter_menu(ui, list.chapters, st.position, &mut actions));
+            }
         });
         if ui.selectable_label(list.shuffle, "Shuffle").clicked() {
             actions.push(Action::ToggleShuffle);
