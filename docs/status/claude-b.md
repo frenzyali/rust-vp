@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-25 — Claude B (ready for code signing)
+**Done (PR):** the .exe and installer carry the product name and version, and the README's code signing policy has team roles and a privacy statement, for the SignPath application. **Not verified:** the file details on a real Windows PC.
+
 ## 2026-12-24 — Claude B (where pictures are saved)
 **Done (PR):** from the review of #114: Windows is asked for the real Pictures folder (OneDrive moves it), the message shows the folder, and two pictures in the same second no longer get one name. **Not verified:** not tried on Windows; type-checked for it.
 

@@ -73,7 +73,7 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 
 ## 📥 Install
 
-1. Download **[`rust-vp-setup.exe`](https://github.com/frenzyali/rust-vp/releases/latest/download/rust-vp-setup.exe)** from the [latest release](https://github.com/frenzyali/rust-vp/releases/latest) and run it. It installs for your user only, so **no administrator rights are needed**.
+1. Download **[`rust-vp-setup.exe`](https://github.com/frenzyali/rust-vp/releases/latest/download/rust-vp-setup.exe)** from the [latest release](https://github.com/frenzyali/rust-vp/releases/latest) and run it ([code signing policy](#-code-signing-policy)). It installs for your user only, so **no administrator rights are needed**.
 2. It adds a Start menu entry (and a desktop shortcut if you tick the box) and lists rust-vp in the **Open with** menu of video and audio files.
 3. To make it your default player: right-click a video, *Open with* → *Choose another app* → rust-vp → *Always* (or *Settings → Apps → Default apps*). Windows does not let an installer do that silently.
 
@@ -151,14 +151,14 @@ Read `CONTEXT.md` (what we build and the interface between the player engine and
 
 ## ✍️ Code signing policy
 
-**Status: the Windows builds are not code-signed yet.** That is why Windows may show "unknown publisher". The project plans to apply for free code signing for open-source projects from the [SignPath Foundation](https://signpath.org/). Until it is approved, nothing here is signed and no signing claim is made.
+**Status: the Windows builds are not code-signed yet.** That is why Windows may show "unknown publisher". The project is applying for free code signing for open-source projects. Until it is approved, nothing here is signed.
 
-When signing is in place, this section will say so, and the policy will be:
+Planned once approved: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - **Only builds made automatically from this repository** (GitHub Actions, from the public source) are signed; nothing built on anyone's own PC.
-- **Who may approve a signing request:** the project owners, [@frenzyali](https://github.com/frenzyali) and [@shahmeerA1](https://github.com/shahmeerA1), who must use two-factor login on their GitHub accounts.
+- **Team roles.** Committers and reviewers: [@frenzyali](https://github.com/frenzyali) and [@shahmeerA1](https://github.com/shahmeerA1). Changes from anyone else are reviewed by them before merging. Approvers of each signing request: [@frenzyali](https://github.com/frenzyali) and [@shahmeerA1](https://github.com/shahmeerA1). All of them use two-factor login.
 - **What is signed:** `rust-vp.exe` and the installer, never a build from an unmerged pull request.
-- **Privacy:** see [Privacy](#-privacy). Signing does not change what the program does.
+- **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. See [Privacy](#-privacy) for the two optional features and what they send, and the privacy terms of the services they use: [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) and [SubDL](https://subdl.com).
 
 ## License and credits
 

@@ -15,6 +15,11 @@ AppVerName=rust-vp {#AppVersion}
 AppPublisher=rust-vp contributors
 AppPublisherURL=https://github.com/frenzyali/rust-vp
 AppSupportURL=https://github.com/frenzyali/rust-vp/issues
+; File details of the installer itself (code signing requires the product name and version).
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName=rust-vp
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={autopf}\rust-vp
 DefaultGroupName=rust-vp
 DisableProgramGroupPage=yes
