@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use rust_vp_player::{Chapter, LOOP_MIN, PlaybackState};
 
 use super::App;

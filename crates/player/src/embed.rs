@@ -2,12 +2,11 @@
 //! (issue 75: far less memory than copying them into OpenGL). The window always lies above what egui paints, so wherever
 //! egui shows something over the picture (menus, fullscreen controls, previews, the online
 //! subtitles window) a hole of that shape is cut out of it.
+//!
+//! Only on Windows; elsewhere the video is drawn with OpenGL (`video.rs`).
 
 use std::time::Duration;
 
-use eframe::egui;
-
-#[cfg(windows)]
 mod win {
     use std::ffi::c_void;
 
@@ -102,12 +101,11 @@ fn hole_in(rect: egui::Rect, over: egui::Rect, scale: f32) -> Option<[i32; 4]> {
 }
 
 impl ChildWindow {
-    /// Makes the (still hidden) child window; `None` where that is not possible.
-    #[cfg(windows)]
-    pub(crate) fn create(cc: &eframe::CreationContext<'_>) -> Option<Self> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    /// Makes the (still hidden) child window of `parent`; `None` if that is not possible.
+    pub(crate) fn create(parent: &impl raw_window_handle::HasWindowHandle) -> Option<Self> {
+        use raw_window_handle::RawWindowHandle;
 
-        let RawWindowHandle::Win32(parent) = cc.window_handle().ok()?.as_raw() else {
+        let RawWindowHandle::Win32(parent) = parent.window_handle().ok()?.as_raw() else {
             return None;
         };
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
@@ -116,8 +114,8 @@ impl ChildWindow {
             | win::WS_CLIPSIBLINGS
             | win::WS_CLIPCHILDREN
             | win::SS_BLACKRECT;
-        // SAFETY: `class` is a NUL-terminated name of a system window class, the parent is the live
-        // window eframe just made, and this is its thread.
+        // SAFETY: `class` is a NUL-terminated name of a system window class, the parent is a live
+        // window (its handle is borrowed for this call), and this is its thread.
         let window = unsafe {
             win::CreateWindowExW(
                 0,
@@ -141,10 +139,36 @@ impl ChildWindow {
         })
     }
 
-    /// Other systems keep the OpenGL path.
-    #[cfg(not(windows))]
-    pub(crate) fn create(_cc: &eframe::CreationContext<'_>) -> Option<Self> {
-        None
+    /// A window of its own that is never shown, for tests: they have no program window.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        const WS_POPUP: u32 = 0x8000_0000;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let none = std::ptr::null_mut();
+        // SAFETY: `class` is a NUL-terminated name of a system window class; a window without a
+        // parent is allowed for this style.
+        let window = unsafe {
+            win::CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | win::WS_DISABLED,
+                0,
+                0,
+                320,
+                180,
+                none,
+                none,
+                none,
+                none,
+            )
+        };
+        assert!(!window.is_null());
+        Self {
+            handle: window as isize,
+            shown_at: None,
+            holes: Vec::new(),
+        }
     }
 
     /// The window's number, as libmpv's `wid` option takes it.
@@ -189,7 +213,6 @@ impl ChildWindow {
         self.apply();
     }
 
-    #[cfg(windows)]
     fn apply(&self) {
         let window = self.handle as win::Hwnd;
         let Some([x, y, width, height]) = self.shown_at else {
@@ -225,9 +248,6 @@ impl ChildWindow {
             }
         }
     }
-
-    #[cfg(not(windows))]
-    fn apply(&self) {}
 }
 
 #[cfg(test)]

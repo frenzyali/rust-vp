@@ -2,8 +2,6 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use eframe::egui;
-
 use super::actions::Action;
 use crate::settings::Settings;
 use crate::update;

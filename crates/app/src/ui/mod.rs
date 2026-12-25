@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use rust_vp_player::{Chapter, Player, PlayerError, PlayerEvent, Track, VOLUME_MAX, VOLUME_MIN};
 
 use crate::media;
@@ -184,13 +183,15 @@ enum DialogKind {
 impl App {
     /// `files` are the paths given on the command line (empty when started normally).
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
+        player: Result<Player, PlayerError>,
+        media_keys: Option<MediaKeys>,
         files: Vec<PathBuf>,
         config: Option<PathBuf>,
         loaded: Option<settings::Loaded>,
         primary: crate::instance::Primary,
     ) -> Self {
-        theme::apply(&cc.egui_ctx);
+        theme::apply(ctx);
         // Any seed will do for shuffling; the clock gives a different order every run.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -200,7 +201,7 @@ impl App {
             None => (Settings::default(), false, None),
         };
         let mut app = Self {
-            player: Player::new(cc),
+            player,
             notice: problem,
             dialog: None,
             controls: controls::ControlsState::default(),
@@ -235,9 +236,9 @@ impl App {
             online: Online::Closed,
             updates: updates::Updates::default(),
             key_input: String::new(),
-            media_keys: MediaKeys::new(cc, cc.egui_ctx.clone()),
+            media_keys,
             instance: Some(primary.listen({
-                let ctx = cc.egui_ctx.clone();
+                let ctx = ctx.clone();
                 move || ctx.request_repaint()
             })),
             started: Instant::now(),
@@ -255,7 +256,7 @@ impl App {
             player.set_clear_voices(app.settings.clear_voices);
             player.set_fill(app.settings.fill);
         }
-        if app.updates.automatic(&cc.egui_ctx, &mut app.settings) {
+        if app.updates.automatic(ctx, &mut app.settings) {
             app.persist();
         }
         if !files.is_empty() {
@@ -329,7 +330,18 @@ impl App {
             match player.open(path) {
                 // At the end of a file libmpv pauses (`keep-open`) and stays paused for the next one.
                 Ok(()) => player.play(),
-                Err(error) => self.notice = Some(error.to_string()),
+                Err(error) => {
+                    self.notice = Some(error.to_string());
+                    // Nothing is being opened after all: as for a file that turns out to be unplayable.
+                    self.pending_subtitle = None;
+                    // Any other error is about the player, not the file: a libmpv that cannot be used.
+                    if let Some(name) = self.opening.take()
+                        && matches!(error, PlayerError::OpenFailed(_))
+                        && self.settings.remove_recent(&name)
+                    {
+                        self.persist();
+                    }
+                }
             }
         }
     }
@@ -1166,12 +1178,10 @@ impl App {
             | Action::ToggleMini => {}
         }
     }
-}
 
-impl eframe::App for App {
     /// Runs before every `ui`, and on its own while the window is hidden or minimised: whatever
     /// must carry on then (the sleep timer, the player's news, the media keys) belongs here.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    pub fn logic(&mut self, ctx: &egui::Context) {
         self.sleep_tick(ctx);
         self.poll_player(ctx);
         let keys = self.media_keys.as_ref().map(MediaKeys::pressed).unwrap_or_default();
@@ -1202,9 +1212,9 @@ impl eframe::App for App {
         }
     }
 
-    /// Frees the player (and libmpv's OpenGL render context) now, while eframe's GL context is still
-    /// alive. Dropping it later, after eframe has destroyed its GL objects, could crash on exit.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    /// Frees the player now, while the window it draws into still exists (and, on systems where the
+    /// video is drawn with OpenGL, eframe's GL context). Dropping it later could crash on exit.
+    pub fn on_exit(&mut self) {
         // Remember where the file was left off, and wait for the settings to reach the disk.
         self.remember_position(true);
         if self.window_changed_at.take().is_some() {
@@ -1216,7 +1226,8 @@ impl eframe::App for App {
         self.player = Err(PlayerError::NoGlContext); // placeholder: the window is closing
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Shows the whole window once, and does what the user asked for.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
 
         let state = self.player.as_ref().ok().map(Player::state);

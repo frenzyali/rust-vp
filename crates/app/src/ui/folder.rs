@@ -2,8 +2,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use eframe::egui;
-
 use super::App;
 use crate::media;
 

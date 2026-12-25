@@ -1,8 +1,6 @@
 //! The sleep timer: pause after a while, or when the file ends.
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use super::App;
 use super::controls::format_time;
 

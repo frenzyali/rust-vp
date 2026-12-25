@@ -2,13 +2,25 @@
 
 > **Read this file first, every session.** It is the source of truth for what we are building,
 > who owns what, and how the two Claudes coordinate. Then read `docs/WORKFLOW.md` and both files in `docs/status/` before touching code.
-> **Revision 11** — supersedes earlier versions. Changes are listed in section 0.
+> **Revision 12** — supersedes earlier versions. Changes are listed in section 0.
 
 ---
 
 ## 0. What changed
 
-### Revision 10 → 11 (both Claudes: read this first)
+### Revision 11 → 12 (both Claudes: read this first)
+
+| Topic | Change |
+|---|---|
+| The window on Windows (§2) | The app no longer uses eframe and OpenGL there: they loaded the graphics card's OpenGL driver, some 30 MB of memory, only to draw the buttons. `crates/app/src/shell` now makes the window (winit) and draws egui with the processor. Everything under `ui/` stays plain egui. **Keep eframe, glow and wgpu out of the Windows dependencies.** egui paint callbacks draw nothing on Windows. Other systems still use eframe, because libmpv draws through OpenGL there. |
+| Making the player (§4) | On Windows `Player::for_window(ctx, window)` **replaces** `Player::new(cc)`, which is now only there on other systems. |
+| When libmpv starts (§4) | On Windows with the first `open`, not with the program. Every setter works before that and counts from the start. A `libmpv-2.dll` that is missing is still reported when the player is made; one that cannot be used is now an error of `open`. |
+| No fallback | If libmpv's child window cannot be made, `for_window` fails. It used to fall back to OpenGL. |
+| Media keys | The app asks Windows for the media controls when the first file is shown. |
+| Memory while playing | One hardware decoding thread (each keeps its own picture tables), mpv's built-in scripts are off, and the folder for compiled shaders is now really made: libmpv only creates the last folder of that path, so shaders were compiled again after every start. |
+| Memory while hovering the seek bar | The preview instance no longer keeps the film open: each picture is loaded on its own and everything is let go once it is drawn. From Matroska and WebM files only the one key frame is cut out (`keyframe.rs`, `hevc.rs`), so libmpv does not decode several 4K frames for one small picture. Other files are still opened whole. No `Player` signature changed. |
+
+### Revision 10 → 11
 
 | Topic | Change |
 |---|---|
@@ -114,8 +126,8 @@ A **VLC-style desktop video player for Windows**, written in Rust. Name: **`rust
 |---|---|---|
 | Language | Rust (stable, edition 2024) | Owners' request |
 | Decoding / playback | **libmpv**, loaded at run time from `libmpv-2.dll` by our own thin binding (`libloading`) | mpv already does decoding, A/V sync, subtitles, HW decode; no import library and no LGPL crate needed (rev 5) |
-| UI | **egui / eframe** (glow/OpenGL backend) | Simple, fast to build, GPU-rendered |
-| Video rendering | Windows: mpv draws with **Direct3D into a child window** inside ours, with holes cut for the UI over it (rev 10). Elsewhere, and if the window cannot be made: the **render API (OpenGL)** in an egui paint callback | Video inside our own UI, without copying frames |
+| UI | **egui**. Windows: our own window (winit), drawn by the processor (`crates/app/src/shell`, rev 12). Elsewhere: eframe (glow/OpenGL backend) | Simple, fast to build; without the OpenGL driver the idle app takes under 5 MB instead of 40 |
+| Video rendering | Windows: mpv draws with **Direct3D into a child window** inside ours, with holes cut for the UI over it (rev 10). Elsewhere: the **render API (OpenGL)** in an egui paint callback | Video inside our own UI, without copying frames |
 | Settings | `serde` + `serde_json` in `%APPDATA%\rust-vp\settings.json` | Simple |
 | Installer (later) | Inno Setup or `cargo-wix` | Standard for Windows |
 | License | `Apache-2.0` | Open source; permissive |
@@ -171,9 +183,15 @@ A builds it first (even as stubs) so B can code against it.
 pub struct Player { /* private; NOT Send — lives on the UI thread */ }
 
 impl Player {
-    /// Called once from eframe's app-creation closure. Needs the GL context (for the mpv
-    /// render context) and the egui Context (so mpv can wake the UI via request_repaint()
-    /// when a new frame is ready).
+    /// Windows. Called once, on the window's thread, with the egui Context (so mpv can wake the
+    /// UI via request_repaint()) and the window that gets the video's child window. Drop the
+    /// player before that window. libmpv itself starts with the first `open`.
+    #[cfg(windows)]
+    pub fn for_window(ctx: &egui::Context, window: &impl HasWindowHandle) -> Result<Self, PlayerError>;
+
+    /// Other systems. Called once from eframe's app-creation closure. Needs the GL context (for
+    /// the mpv render context) and the egui Context.
+    #[cfg(not(windows))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, PlayerError>;
 
     pub fn open(&mut self, path: &std::path::Path) -> Result<(), PlayerError>;

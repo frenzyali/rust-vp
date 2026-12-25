@@ -1,6 +1,6 @@
 //! Remembering where the window was: size, position and "maximised", and making sure that a
 //! remembered window is not put somewhere that no longer exists (an unplugged monitor).
-use eframe::egui::{Pos2, Vec2, ViewportBuilder, ViewportInfo};
+use egui::{Pos2, Vec2, ViewportBuilder, ViewportInfo};
 
 use crate::settings::WindowState;
 
@@ -86,7 +86,7 @@ pub fn moved(before: Option<&WindowState>, now: &WindowState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::Rect;
+    use egui::Rect;
 
     fn info(x: f32, y: f32, w: f32, h: f32) -> ViewportInfo {
         ViewportInfo {

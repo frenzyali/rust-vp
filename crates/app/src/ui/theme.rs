@@ -1,5 +1,5 @@
 //! The look of the app: a dark theme with the blue of the icon as its accent.
-use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
+use egui::{Color32, CornerRadius, Stroke, Visuals};
 
 /// The accent colour (the blue of the app icon).
 pub const ACCENT: Color32 = Color32::from_rgb(40, 104, 240);

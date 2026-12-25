@@ -2100,7 +2100,10 @@ name = "rust-vp"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "egui",
+ "egui-winit",
  "embed-resource",
+ "image",
  "raw-window-handle",
  "rfd",
  "rust-vp-player",
@@ -2108,6 +2111,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "windows",
+ "winit",
  "zip",
 ]
 

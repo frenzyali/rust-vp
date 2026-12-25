@@ -29,7 +29,6 @@ pub use win::MediaKeys;
 mod win {
     use std::sync::mpsc::{self, Receiver};
 
-    use eframe::egui;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Foundation::TypedEventHandler;
     use windows::Media::{
@@ -43,20 +42,48 @@ mod win {
 
     use super::{Key, NowPlaying};
 
-    pub struct MediaKeys {
+    /// Windows is only asked for its controls when there is a file to show: until then they would be
+    /// switched off anyway, and the parts of Windows behind them take memory.
+    pub enum MediaKeys {
+        Waiting(HWND, egui::Context),
+        Ready(Controls),
+        /// Windows does not offer the controls: the app then works without them.
+        Unavailable,
+    }
+
+    impl MediaKeys {
+        /// A pressed key repaints `ctx`, which wakes the app even while it is minimised.
+        pub fn new(window: &impl HasWindowHandle, ctx: egui::Context) -> Option<Self> {
+            let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
+            Some(Self::Waiting(HWND(handle.hwnd.get() as *mut _), ctx))
+        }
+
+        /// The keys pressed since the last call.
+        pub fn pressed(&self) -> Vec<Key> {
+            match self {
+                Self::Ready(controls) => controls.keys.try_iter().collect(),
+                Self::Waiting(..) | Self::Unavailable => Vec::new(),
+            }
+        }
+
+        /// Cheap to call often: Windows is only told about changes.
+        pub fn show(&mut self, now: Option<NowPlaying>) {
+            if let (Self::Waiting(window, ctx), Some(_)) = (&*self, &now) {
+                *self = Controls::attach(*window, ctx.clone()).map_or(Self::Unavailable, Self::Ready);
+            }
+            if let Self::Ready(controls) = self {
+                controls.show(now);
+            }
+        }
+    }
+
+    pub struct Controls {
         controls: SystemMediaTransportControls,
         keys: Receiver<Key>,
         shown: Option<NowPlaying>,
     }
 
-    impl MediaKeys {
-        /// `None` when Windows does not offer the controls: the app then works as before.
-        /// A pressed key repaints `ctx`, which wakes the app even while it is minimised.
-        pub fn new(window: &impl HasWindowHandle, ctx: egui::Context) -> Option<Self> {
-            let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
-            Self::attach(HWND(handle.hwnd.get() as *mut _), ctx).ok()
-        }
-
+    impl Controls {
         fn attach(window: HWND, ctx: egui::Context) -> windows::core::Result<Self> {
             let interop = windows::core::factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
             // SAFETY: `window` is the handle of our own window, which exists for as long as the app.
@@ -86,13 +113,7 @@ mod win {
             Ok(Self { controls, keys, shown: None })
         }
 
-        /// The keys pressed since the last call.
-        pub fn pressed(&self) -> Vec<Key> {
-            self.keys.try_iter().collect()
-        }
-
-        /// Cheap to call often: Windows is only told about changes.
-        pub fn show(&mut self, now: Option<NowPlaying>) {
+        fn show(&mut self, now: Option<NowPlaying>) {
             if self.shown != now && self.update(now.as_ref()).is_ok() {
                 self.shown = now;
             }
@@ -124,7 +145,7 @@ pub struct MediaKeys;
 
 #[cfg(not(windows))]
 impl MediaKeys {
-    pub fn new<W>(_window: &W, _ctx: eframe::egui::Context) -> Option<Self> {
+    pub fn new<W>(_window: &W, _ctx: egui::Context) -> Option<Self> {
         None
     }
 
