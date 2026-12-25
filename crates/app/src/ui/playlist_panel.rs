@@ -1,5 +1,4 @@
 //! The playlist side panel: the list, with click to play, move, remove, add and clear.
-use eframe::egui;
 
 use super::actions::Action;
 use crate::playlist::Playlist;

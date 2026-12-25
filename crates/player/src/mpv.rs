@@ -6,13 +6,14 @@
 //! import library.
 //!
 //! The function signatures, structs and numbers below are copied from mpv's `client.h`,
-//! `render.h` and `render_gl.h` (client API 2.x). Only what the player uses is declared.
+//! `render.h`, `render_gl.h` and `stream_cb.h` (client API 2.x). Only what the player uses is declared.
 //!
 //! Everything here is meant for the UI thread. libmpv itself is thread-safe, but the two
 //! callbacks below (`wake_callback`) may run on any thread, so they only ask egui to repaint.
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsString, c_char, c_int, c_ulong, c_void};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
@@ -67,16 +68,37 @@ const THUMBNAIL_OPTIONAL_OPTIONS: &[(&str, &str)] = &[
     ("hwdec", "no"),                  // the software renderer cannot use hardware frames
     ("hr-seek", "no"),                // jump to the nearest key frame: fast, a second off at most
     ("cache", "no"),
+    ("autoload-files", "no"),         // do not search the folder again for every picture
+    // Only one picture is ever needed, so nothing that comes after it should be read or decoded:
+    // each further picture of a 4K film takes 12 to 30 MB. By default a second one is decoded to
+    // know when to show it, and a second of the film is read ahead.
+    ("untimed", "yes"),
+    ("demuxer-readahead-secs", "0"),
+    ("demuxer-max-bytes", "1MiB"),
     // Four threads share the work on one frame. The default is one frame per thread, which has to
     // read further frames before it hands over the first: slower for a single picture, more memory.
+    // AV1 has to be told separately ("low delay") not to work on several frames at once.
     ("vd-lavc-threads", "4"),
-    ("vd-lavc-o", "thread_type=slice"),
+    ("vd-lavc-o", "thread_type=slice,flags=+low_delay"),
     ("vd-lavc-fast", "yes"),
     ("audio-display", "no"),
     ("osc", "no"),
     ("ytdl", "no"),
     ("input-default-bindings", "no"),
     ("input-vo-keyboard", "no"),
+];
+
+/// Helpers that libmpv starts by itself (each a script with a thread of its own): the statistics
+/// page, the console and others that only mpv's own key bindings can open. Those are switched off, so
+/// nothing in the program can reach them; together they take 2 MB in every instance.
+const UNUSED_SCRIPTS: &[&str] = &[
+    "load-stats-overlay",
+    "load-console",
+    "load-auto-profiles",
+    "load-select",
+    "load-positioning",
+    "load-commands",
+    "load-context-menu",
 ];
 
 // `mpv_format` values.
@@ -103,6 +125,8 @@ pub(crate) const END_FILE_REASON_EOF: c_int = 0;
 pub(crate) const END_FILE_REASON_ERROR: c_int = 4;
 
 // `mpv_error` values that say why a file could not be played.
+/// Something went wrong, without a value of its own.
+const ERROR_GENERIC: i64 = -20;
 /// The file could not be opened (missing, damaged, or not reachable).
 pub(crate) const ERROR_LOADING_FAILED: c_int = -13;
 /// The sound output could not be started.
@@ -249,7 +273,21 @@ struct OpenGlFbo {
     internal_format: c_int,
 }
 
+/// `mpv_stream_cb_info`: how libmpv reads a film that we keep in memory.
+// Only written here, read by libmpv (see `RenderParam`).
+#[allow(dead_code)]
+#[repr(C)]
+struct RawStreamInfo {
+    cookie: *mut c_void,
+    read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64>,
+    seek: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    size: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
+    close: Option<unsafe extern "C" fn(*mut c_void)>,
+    cancel: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
 type CallbackFn = Option<unsafe extern "C" fn(*mut c_void)>;
+type OpenStreamFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut RawStreamInfo) -> c_int;
 
 type ClientApiVersionFn = unsafe extern "C" fn() -> c_ulong;
 type ErrorStringFn = unsafe extern "C" fn(c_int) -> *const c_char;
@@ -263,6 +301,8 @@ type SetPropertyAsyncFn =
 type ObservePropertyFn = unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int;
 type WaitEventFn = unsafe extern "C" fn(*mut MpvHandle, f64) -> *mut RawEvent;
 type SetWakeupCallbackFn = unsafe extern "C" fn(*mut MpvHandle, CallbackFn, *mut c_void);
+type StreamAddFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, *mut c_void, OpenStreamFn) -> c_int;
 type RenderContextCreateFn =
     unsafe extern "C" fn(*mut *mut RenderContextHandle, *mut MpvHandle, *mut RenderParam) -> c_int;
 type RenderSetUpdateCallbackFn =
@@ -287,6 +327,7 @@ struct Api {
     observe_property: ObservePropertyFn,
     wait_event: WaitEventFn,
     set_wakeup_callback: SetWakeupCallbackFn,
+    stream_add: StreamAddFn,
     render_context_create: RenderContextCreateFn,
     render_set_update_callback: RenderSetUpdateCallbackFn,
     render_update: RenderUpdateFn,
@@ -333,6 +374,7 @@ impl Api {
             observe_property: symbol(&lib, "mpv_observe_property")?,
             wait_event: symbol(&lib, "mpv_wait_event")?,
             set_wakeup_callback: symbol(&lib, "mpv_set_wakeup_callback")?,
+            stream_add: symbol(&lib, "mpv_stream_cb_add_ro")?,
             render_context_create: symbol(&lib, "mpv_render_context_create")?,
             render_set_update_callback: symbol(&lib, "mpv_render_context_set_update_callback")?,
             render_update: symbol(&lib, "mpv_render_context_update")?,
@@ -444,15 +486,82 @@ unsafe extern "C" fn get_proc_address_trampoline(ctx: *mut c_void, name: *const 
     (loader.0)(name).cast_mut()
 }
 
+/// Makes films in memory for addresses of its own (see [`Mpv::serve_films`]).
+pub(crate) trait FilmMaker {
+    /// What the addresses begin with, before `://`.
+    const PROTOCOL: &'static str;
+
+    /// The film for an address, or `None` if there is none. Called on a thread of libmpv.
+    fn film(address: &str) -> Option<Vec<u8>>;
+}
+
+/// Called by libmpv, on one of its own threads, to open an address of `Maker`.
+unsafe extern "C" fn open_film<Maker: FilmMaker>(
+    _: *mut c_void,
+    address: *mut c_char,
+    info: *mut RawStreamInfo,
+) -> c_int {
+    // SAFETY: `address` is a NUL-terminated string that libmpv keeps valid for the call.
+    let address = unsafe { CStr::from_ptr(address) };
+    let Some(film) = address.to_str().ok().and_then(Maker::film) else {
+        return ERROR_LOADING_FAILED;
+    };
+    // SAFETY: libmpv passes a struct for us to fill in. The cookie is freed in `close_film`, which
+    // libmpv calls once, after its last use of the other functions.
+    unsafe {
+        (*info).cookie = Box::into_raw(Box::new(Cursor::new(film))).cast();
+        (*info).read = Some(read_film);
+        (*info).seek = Some(seek_film);
+        (*info).size = Some(size_of_film);
+        (*info).close = Some(close_film);
+    }
+    0
+}
+
+unsafe extern "C" fn read_film(film: *mut c_void, buffer: *mut c_char, len: u64) -> i64 {
+    let len = usize::try_from(len).unwrap_or(0);
+    // SAFETY: `film` is the cookie from `open_film`, which libmpv uses from one thread at a time;
+    // `buffer` has room for `len` bytes and is ours for the call. It is cleared first because it
+    // may never have been written to.
+    let (film, buffer) = unsafe {
+        buffer.write_bytes(0, len);
+        let buffer = std::slice::from_raw_parts_mut(buffer.cast::<u8>(), len);
+        (&mut *(film as *mut Cursor<Vec<u8>>), buffer)
+    };
+    film.read(buffer).map_or(-1, |read| read as i64)
+}
+
+unsafe extern "C" fn seek_film(film: *mut c_void, to: i64) -> i64 {
+    // SAFETY: `film` is the cookie from `open_film`, which libmpv uses from one thread at a time.
+    let film = unsafe { &mut *(film as *mut Cursor<Vec<u8>>) };
+    let Ok(to) = u64::try_from(to) else {
+        return ERROR_GENERIC;
+    };
+    film.seek(SeekFrom::Start(to)).map_or(ERROR_GENERIC, |at| at as i64)
+}
+
+unsafe extern "C" fn size_of_film(film: *mut c_void) -> i64 {
+    // SAFETY: `film` is the cookie from `open_film`, which libmpv uses from one thread at a time.
+    let film = unsafe { &*(film as *const Cursor<Vec<u8>>) };
+    film.get_ref().len() as i64
+}
+
+unsafe extern "C" fn close_film(film: *mut c_void) {
+    // SAFETY: made by Box::into_raw in `open_film`; libmpv closes a stream exactly once.
+    drop(unsafe { Box::from_raw(film as *mut Cursor<Vec<u8>>) });
+}
+
 impl Mpv {
     /// Loads libmpv from `dll`, creates an instance and starts it with our options. `repaint` is
     /// asked to repaint whenever libmpv has news, so the UI can drain events in `poll_events`.
+    #[cfg_attr(windows, allow(dead_code))] // OpenGL is for the other systems
     pub(crate) fn new(dll: &Path, repaint: &egui::Context) -> Result<Self, PlayerError> {
         Self::start(dll, repaint, REQUIRED_OPTIONS, OPTIONAL_OPTIONS, OBSERVED)
     }
 
     /// libmpv draws into the window `wid` itself with Direct3D, and decodes without copying frames
     /// (issue 75).
+    #[cfg_attr(not(windows), allow(dead_code))] // only Windows has a window for it
     pub(crate) fn new_embedded(
         dll: &Path,
         repaint: &egui::Context,
@@ -466,13 +575,19 @@ impl Mpv {
         optional.extend([
             ("gpu-api", "d3d11"),
             ("hwdec", "d3d11va,auto-safe"),
+            // The graphics card does the work, whatever this says. Each thread keeps the tables of
+            // several pictures for itself, though: 20 MB for a full HD film with the usual four.
+            ("hwdec-threads", "1"),
             ("input-cursor", "no"),
             ("cursor-autohide", "no"),
         ]);
         // `config=no` also switches off libmpv's store of compiled shaders, so it would compile
-        // them again for the first video after every start. Give it a folder of our own.
+        // them again for the first video after every start, which also costs some 20 MB of memory
+        // until the program ends. Give it a folder of our own. libmpv only makes the last folder of
+        // the path, so make them all here; if that fails there is no store, which does no harm.
         let shaders = shader_cache_dir(std::env::var_os("LOCALAPPDATA"));
         if let Some(dir) = &shaders {
+            let _ = std::fs::create_dir_all(dir);
             optional.push(("gpu-shader-cache-dir", dir));
         }
         let mut mpv = Self::start(dll, repaint, &required, &optional, OBSERVED)?;
@@ -487,6 +602,18 @@ impl Mpv {
         repaint: &egui::Context,
     ) -> Result<Self, PlayerError> {
         Self::start(dll, repaint, THUMBNAIL_REQUIRED_OPTIONS, THUMBNAIL_OPTIONAL_OPTIONS, &[])
+    }
+
+    /// Lets this instance open the addresses of `Maker`.
+    pub(crate) fn serve_films<Maker: FilmMaker>(&self) -> Result<(), PlayerError> {
+        let protocol = c_string(Maker::PROTOCOL)?;
+        let open = open_film::<Maker>;
+        // SAFETY: `handle` is live and initialised, the name is NUL-terminated and copied by mpv,
+        // and `open_film` needs no data of its own.
+        let rc = unsafe {
+            (self.api.stream_add)(self.handle, protocol.as_ptr(), ptr::null_mut(), open)
+        };
+        self.check(rc)
     }
 
     /// An instance for tests against the real libmpv: like the main one, with extra options.
@@ -539,6 +666,10 @@ impl Mpv {
         for (name, value) in optional {
             // Ignored on purpose, see OPTIONAL_OPTIONS.
             let _ = mpv.set_option(name, value);
+        }
+        for name in UNUSED_SCRIPTS {
+            // Not every libmpv has all of them.
+            let _ = mpv.set_option(name, "no");
         }
 
         // SAFETY: `handle` is a live handle from mpv_create that has not been initialised yet.
@@ -689,6 +820,7 @@ impl Mpv {
     /// with eframe's GL context current (that is the case inside the app-creation closure).
     ///
     /// The returned context must be dropped **before** this `Mpv`.
+    #[cfg_attr(windows, allow(dead_code))] // OpenGL is for the other systems
     pub(crate) fn create_render_context(
         &self,
         loader: Arc<GlLoaderFn>,
@@ -1150,6 +1282,7 @@ impl RenderContext {
     /// Draws the current frame into the framebuffer `fbo` (an OpenGL framebuffer object id) of the
     /// given size. The GL context must be current. `internal_format` is the OpenGL internal format
     /// of its colour texture.
+    #[cfg_attr(windows, allow(dead_code))] // OpenGL is for the other systems
     pub(crate) fn render(&self, fbo: c_int, width: c_int, height: c_int, internal_format: c_int) {
         let mut target = OpenGlFbo {
             fbo,

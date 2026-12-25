@@ -5,7 +5,11 @@
 //! for (to the nearest key frame, which is fast and at most a second or two off), draws one small
 //! frame into memory with libmpv's software renderer, and hands the picture over.
 //!
-//! Only one jump is ever in progress, and only the newest wish counts, so fast mouse movement
+//! Decoding a film takes a lot of memory, most of it for frames that a preview never shows: over
+//! 250 MB for some 4K films. So libmpv gets only the one key frame where that is possible (see
+//! `keyframe.rs`), and lets go of everything as soon as the picture is drawn.
+//!
+//! Only one picture is ever being made, and only the newest wish counts, so fast mouse movement
 //! cannot build up a backlog. Finished pictures are kept (a small cache), so moving back over the
 //! same places is instant. Everything happens on the UI thread, without waiting: libmpv's answers
 //! are read in [`Thumbnailer::poll`], which the player calls from `poll_events`.
@@ -14,7 +18,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::mpv::{self, Event, Mpv, RenderContext};
+use crate::keyframe::film_of_key_frame;
+use crate::mpv::{self, Event, FilmMaker, Mpv, RenderContext};
 use crate::{PlayerError, Thumbnail};
 
 /// How many finished pictures are kept.
@@ -89,22 +94,69 @@ impl PreviewCache {
     }
 }
 
+/// The key frames of films, as addresses that libmpv can open.
+struct KeyFrames;
+
+impl KeyFrames {
+    /// The address of the key frame that a jump to `seconds` in `film` lands on.
+    fn address(film: &str, seconds: f64) -> String {
+        format!("{}://{seconds}/{film}", Self::PROTOCOL)
+    }
+
+    /// The opposite of [`KeyFrames::address`].
+    fn parts(address: &str) -> Option<(f64, &Path)> {
+        let rest = address.strip_prefix(Self::PROTOCOL)?.strip_prefix("://")?;
+        let (seconds, film) = rest.split_once('/')?;
+        Some((seconds.parse().ok()?, Path::new(film)))
+    }
+}
+
+impl FilmMaker for KeyFrames {
+    const PROTOCOL: &'static str = "rust-vp-key-frame";
+
+    fn film(address: &str) -> Option<Vec<u8>> {
+        let (seconds, film) = Self::parts(address)?;
+        film_of_key_frame(film, seconds)
+    }
+}
+
+/// How the current film is given to libmpv.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// Only the key frame that is needed.
+    KeyFrame,
+    /// The whole film, because its key frames cannot be cut out.
+    WholeFilm,
+    /// Not at all: libmpv cannot open it either.
+    None,
+}
+
 /// The second libmpv and what it is doing.
 pub(crate) struct Thumbnailer {
     // Field order matters: the render context must be dropped before its libmpv instance.
     render: RenderContext,
     mpv: Mpv,
-    /// The file loaded into the second instance, if any.
+    /// The file the previews are of, if any. libmpv has it open only while it makes a picture.
     file: Option<PathBuf>,
-    /// libmpv has finished loading `file`.
+    way: Way,
+    /// Counts the times libmpv was told to load something; also names the newest of them.
+    loads: u64,
+    /// libmpv has begun with the newest load. Until then, what it reports is about an older one,
+    /// possibly of another film.
+    load_begun: bool,
+    /// When libmpv was told to let go of what it has open, if it has not done so yet.
+    stopping: Option<Instant>,
+    /// libmpv has finished loading what the current picture is made from.
     file_loaded: bool,
-    /// libmpv has said that the current jump (or the first load) is done.
+    /// libmpv has said that it has got to the picture.
     restarted: bool,
     /// When it said so.
     restarted_at: Option<Instant>,
-    /// A frame has been taken from libmpv since the current jump (or load) started.
+    /// libmpv has closed again what the current picture is made from.
+    ended: bool,
+    /// A frame has been taken from libmpv since the current picture was started.
     frame_taken: bool,
-    /// The moment being drawn now, if a jump is under way.
+    /// The moment being drawn now, if a picture is under way.
     in_flight: Option<f64>,
     /// The newest moment asked for that has not been started yet.
     wanted: Option<f64>,
@@ -119,14 +171,20 @@ impl Thumbnailer {
     /// Starts the second instance. It is lightweight until a file is loaded into it.
     pub(crate) fn new(dll: &Path, repaint: &egui::Context) -> Result<Self, PlayerError> {
         let mpv = Mpv::new_for_thumbnails(dll, repaint)?;
+        mpv.serve_films::<KeyFrames>()?;
         let render = mpv.create_sw_render_context(repaint.clone())?;
         Ok(Self {
             render,
             mpv,
             file: None,
+            way: Way::KeyFrame,
+            loads: 0,
+            load_begun: false,
+            stopping: None,
             file_loaded: false,
             restarted: false,
             restarted_at: None,
+            ended: false,
             frame_taken: false,
             in_flight: None,
             wanted: None,
@@ -159,7 +217,14 @@ impl Thumbnailer {
         }
         let seconds = seconds.max(0.0);
         if self.file.as_deref() != Some(file) {
-            return self.load(file, seconds, aspect);
+            if file.to_str().is_none() {
+                return Err(PlayerError::OpenFailed(
+                    "the file name cannot be passed to the player".to_owned(),
+                ));
+            }
+            self.forget();
+            self.file = Some(file.to_path_buf());
+            self.size = (width_for(aspect.unwrap_or(16.0 / 9.0)), HEIGHT);
         }
         if let Some(hit) = self.cache.get(bucket_of(seconds)) {
             self.current = Some(hit.clone());
@@ -171,25 +236,14 @@ impl Thumbnailer {
         Ok(())
     }
 
-    /// Loads another file into the second instance, starting at `seconds` (which also draws the
-    /// first picture).
-    fn load(&mut self, file: &Path, seconds: f64, aspect: Option<f64>) -> Result<(), PlayerError> {
-        let text = file.to_str().ok_or_else(|| {
-            PlayerError::OpenFailed("the file name cannot be passed to the player".to_owned())
-        })?;
-        self.forget();
-        self.size = (width_for(aspect.unwrap_or(16.0 / 9.0)), HEIGHT);
-        let start = format!("start={seconds}");
-        self.mpv
-            .command_async(0, &["loadfile", text, "replace", "-1", start.as_str()])?;
-        self.file = Some(file.to_path_buf());
-        self.in_flight = Some(seconds);
-        Ok(())
-    }
-
-    /// Lets go of the file (so that it can be deleted or renamed again) and drops its pictures.
+    /// Lets go of the file and drops its pictures.
     pub(crate) fn release(&mut self) {
         self.forget();
+        self.stop();
+    }
+
+    /// Lets libmpv close what it has open, and with it free the memory for decoding.
+    fn stop(&self) {
         // Ignored on purpose: if the instance cannot be told to stop, it only keeps the file open.
         let _ = self.mpv.command_async(0, &["stop"]);
     }
@@ -197,20 +251,17 @@ impl Thumbnailer {
     /// Clears everything that belongs to the current file.
     fn forget(&mut self) {
         self.file = None;
-        self.file_loaded = false;
-        self.restarted = false;
-        self.restarted_at = None;
-        self.frame_taken = false;
+        self.way = Way::KeyFrame;
         self.in_flight = None;
         self.wanted = None;
         self.cache.clear();
         self.current = None;
     }
 
-    /// Reads what libmpv has to say, draws the picture if a jump has finished, and starts the next
-    /// jump if one is wanted. Never waits.
+    /// Reads what libmpv has to say, draws the picture if it is ready, and starts the next one if
+    /// one is wanted. Never waits.
     pub(crate) fn poll(&mut self) {
-        // First of all, and even before the jump is reported as done: libmpv holds that report back
+        // First of all, and even before the picture is reported as ready: libmpv holds that back
         // until the new frame has been taken.
         if self.render.frame_ready() {
             self.render.take_frame();
@@ -218,17 +269,25 @@ impl Thumbnailer {
         }
         while let Some(event) = self.mpv.next_event() {
             match event {
+                Event::CommandReply { userdata, error } if userdata == self.loads => {
+                    self.load_begun = true;
+                    self.frame_taken = false;
+                    if error < 0 {
+                        self.next_way();
+                    }
+                }
+                _ if !self.load_begun => {}
                 Event::FileLoaded => self.file_loaded = true,
                 Event::PlaybackRestart => {
                     self.restarted = true;
                     self.restarted_at = Some(Instant::now());
                 }
-                Event::EndFile { reason, .. } if reason == mpv::END_FILE_REASON_ERROR => {
-                    // This file cannot be previewed: give up on it quietly. The main player
-                    // reports real playback problems itself.
-                    self.in_flight = None;
-                    self.wanted = None;
-                    self.file_loaded = false;
+                Event::EndFile { reason, .. } => {
+                    self.ended = true;
+                    self.stopping = None;
+                    if reason == mpv::END_FILE_REASON_ERROR {
+                        self.next_way();
+                    }
                 }
                 _ => {}
             }
@@ -238,30 +297,66 @@ impl Thumbnailer {
             && self.restarted
         {
             let patient = self.restarted_at.is_some_and(|at| at.elapsed() > FRAME_PATIENCE);
-            // Drawn only now, so that it is the newest frame, not one from before the jump.
-            if self.frame_taken || self.render.frame_ready() || patient {
+            if self.frame_taken || self.render.frame_ready() || (patient && self.way != Way::KeyFrame) {
                 self.draw(seconds);
+                self.stop();
                 self.in_flight = None;
+                if !self.ended {
+                    self.stopping = Some(Instant::now());
+                }
+            } else if patient {
+                // The key frame alone was not enough for the decoder.
+                self.next_way();
             }
         }
         self.advance();
     }
 
-    /// Starts the next jump, if the instance is free and a moment is wanted.
-    fn advance(&mut self) {
-        if self.in_flight.is_some() || !(self.file_loaded && self.restarted) {
-            return;
-        }
-        let Some(seconds) = self.wanted.take() else {
+    /// libmpv could not make the picture under way: tries it another way, if there is one.
+    fn next_way(&mut self) {
+        let Some(seconds) = self.in_flight.take() else {
             return;
         };
-        let text = seconds.to_string();
-        if self
-            .mpv
-            .command_async(0, &["seek", text.as_str(), "absolute+keyframes"])
-            .is_ok()
-        {
+        self.way = match self.way {
+            Way::KeyFrame => Way::WholeFilm,
+            // This file cannot be previewed: give up on it quietly. The main player reports real
+            // playback problems itself.
+            Way::WholeFilm | Way::None => Way::None,
+        };
+        // Unless the mouse is somewhere else by now.
+        self.wanted.get_or_insert(seconds);
+    }
+
+    /// Starts the next picture, if the instance is free and a moment is wanted.
+    fn advance(&mut self) {
+        // The next picture has to wait until the memory of the last one is free again.
+        let stopping = self.stopping.is_some_and(|since| since.elapsed() < FRAME_PATIENCE);
+        if self.in_flight.is_some() || stopping {
+            return;
+        }
+        let (Some(seconds), Some(file)) =
+            (self.wanted.take(), self.file.as_deref().and_then(Path::to_str))
+        else {
+            return;
+        };
+        self.loads += 1;
+        let started = match self.way {
+            Way::KeyFrame => {
+                let address = KeyFrames::address(file, seconds);
+                self.mpv.command_async(self.loads, &["loadfile", address.as_str()])
+            }
+            Way::WholeFilm => {
+                let start = format!("start={seconds}");
+                self.mpv.command_async(self.loads, &["loadfile", file, "replace", "-1", start.as_str()])
+            }
+            Way::None => return,
+        };
+        if started.is_ok() {
             self.in_flight = Some(seconds);
+            self.load_begun = false;
+            self.stopping = None;
+            self.ended = false;
+            self.file_loaded = false;
             self.restarted = false;
             self.restarted_at = None;
             self.frame_taken = false;
@@ -330,6 +425,17 @@ mod tests {
     }
 
     #[test]
+    fn the_address_of_a_key_frame_can_be_taken_apart_again() {
+        for film in ["C:\\films\\a film.mkv", "/films/a//b.mkv", "\\\\server\\share\\100% é.mkv"] {
+            let address = KeyFrames::address(film, 1234.5678);
+            assert_eq!(KeyFrames::parts(&address), Some((1234.5678, Path::new(film))));
+        }
+        for wrong in ["", "rust-vp-key-frame://", "rust-vp-key-frame://x/a.mkv", "file://1/a.mkv"] {
+            assert_eq!(KeyFrames::parts(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn libmpvs_pixel_bytes_become_opaque_rgba() {
         // In memory: red = 10, green = 20, blue = 30, and a garbage byte (here 99).
         let pixel = u32::from_ne_bytes([10, 20, 30, 99]);
@@ -353,5 +459,44 @@ mod tests {
 
         cache.clear();
         assert_eq!(cache.len(), 0);
+    }
+
+    /// Needs the real libmpv and a film of at least 25 s: `RUST_VP_TEST_LIBMPV` and
+    /// `RUST_VP_TEST_FILM`. Only a Matroska film with an index tests anything new.
+    #[test]
+    #[ignore = "needs libmpv and a test film; see the comment"]
+    fn the_real_libmpv_draws_the_same_from_a_key_frame_as_from_the_whole_film() {
+        let dll = std::env::var_os("RUST_VP_TEST_LIBMPV").expect("RUST_VP_TEST_LIBMPV is set");
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let draw = |way: Way| {
+            let mut previews =
+                Thumbnailer::new(Path::new(&dll), &egui::Context::default()).expect("libmpv starts");
+            [1.0, 24.0, 12.5, 3.3, 7.0, 18.0].map(|seconds| {
+                previews.request(&film, f64::NAN, None).expect("ignored");
+                if previews.file().is_none() {
+                    previews.forget();
+                    previews.file = Some(film.clone());
+                    previews.way = way;
+                }
+                let begin = Instant::now();
+                previews.request(&film, seconds, None).expect("queued");
+                while previews.current().is_none_or(|picture| picture.time != seconds) {
+                    assert!(begin.elapsed() < Duration::from_secs(10), "timed out at {seconds}");
+                    previews.poll();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                println!("{seconds}: {:?}", begin.elapsed());
+                assert!(previews.way == way || way == Way::KeyFrame);
+                (previews.way == Way::KeyFrame, previews.current().cloned().expect("a picture"))
+            })
+        };
+        let (alone, whole) = (draw(Way::KeyFrame), draw(Way::WholeFilm));
+        println!("cut out: {}", alone.iter().filter(|(cut, _)| *cut).count());
+        for ((_, alone), (_, whole)) in alone.iter().zip(&whole) {
+            assert!(alone == whole, "another picture at {}", alone.time);
+        }
+        // A film may begin or end in black, but not be black all over.
+        let lit = |picture: &Thumbnail| picture.rgba.chunks(4).any(|pixel| pixel[..3] != [0; 3]);
+        assert!(alone.iter().any(|(_, picture)| lit(picture)), "nothing but black");
     }
 }

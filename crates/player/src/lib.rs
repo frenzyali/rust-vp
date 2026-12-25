@@ -3,10 +3,11 @@
 //! This is the public contract from `CONTEXT.md` section 4. Claude B's UI talks to the player
 //! only through [`Player`].
 //!
-//! **Milestone 1:** [`Player::new`] loads `libmpv-2.dll` (from the program's own folder) and starts
+//! **Milestone 1:** the player loads `libmpv-2.dll` (from the program's own folder) and starts
 //! libmpv, so [`Player::open`], play/pause, seeking, volume, mute, speed and [`Player::paint`]
-//! really work. On Windows libmpv draws into its own child window with Direct3D, which [`Player::paint`]
-//! places over the given rectangle; elsewhere it draws through an OpenGL render context.
+//! really work. On Windows (`Player::for_window`) libmpv draws into its own child window with
+//! Direct3D, which [`Player::paint`] places over the given rectangle, and it is only started when
+//! the first file is opened; elsewhere (`Player::new`) it draws through an OpenGL render context.
 //!
 //! **Milestone 2:** audio and subtitle tracks ([`Player::audio_tracks`],
 //! [`Player::subtitle_tracks`], [`Player::select_audio`], [`Player::select_subtitle`],
@@ -23,9 +24,13 @@
 
 #![warn(missing_docs)]
 
+#[cfg(windows)]
 mod embed;
+mod hevc;
+mod keyframe;
 mod mpv;
 mod thumbs;
+#[cfg(not(windows))]
 mod video;
 
 use std::ffi::c_int;
@@ -38,7 +43,7 @@ use std::time::{Duration, Instant};
 /// earlier that the seek is done), so the position does not jump back before it moves on.
 const SEEK_HOLD: Duration = Duration::from_millis(400);
 
-/// How long after the last preview request the preview instance keeps the file loaded.
+/// How long after the last preview request the finished previews of the file are kept.
 const PREVIEW_IDLE: Duration = Duration::from_secs(5);
 
 /// Lowest accepted volume, in percent.
@@ -203,7 +208,8 @@ pub enum PlayerEvent {
 pub enum PlayerError {
     /// `libmpv-2.dll` was not found next to the program.
     LibMpvMissing,
-    /// eframe is not running its OpenGL (`glow`) renderer, so video cannot be drawn.
+    /// eframe is not running its OpenGL (`glow`) renderer, so video cannot be drawn. Windows does
+    /// not need OpenGL.
     NoGlContext,
     /// The file could not be opened.
     OpenFailed(String),
@@ -436,9 +442,15 @@ pub struct Player {
     // first; then the video, and with it libmpv's render context, must be dropped before the
     // main libmpv itself.
     thumbs: Option<thumbs::Thumbnailer>,
+    /// Draws the video through OpenGL.
+    #[cfg(not(windows))]
     video: Option<video::Video>,
-    /// The window libmpv draws into (Windows). Without one, `video` draws through OpenGL.
+    /// The window libmpv draws into.
+    #[cfg(windows)]
     child: Option<embed::ChildWindow>,
+    /// The libmpv file, as long as libmpv has not been started: see [`Player::for_window`].
+    #[cfg(windows)]
+    not_started: Option<PathBuf>,
     mpv: Option<mpv::Mpv>,
     cache: Cache,
     /// Events produced by calls (such as a command that could not be queued), handed out by the
@@ -468,11 +480,73 @@ pub struct Player {
 }
 
 impl Player {
+    /// Creates the player for a window of the program (Windows). Call it once, on the window's own
+    /// thread; `ctx` is asked to repaint whenever there is news. The player must be dropped before
+    /// the window is destroyed.
+    ///
+    /// libmpv itself is only started by the first [`Player::open`], because it takes several
+    /// megabytes of memory even with nothing to play. What was set before that (volume, speed and
+    /// so on) counts from the start.
+    ///
+    /// Fails with [`PlayerError::LibMpvMissing`] if `libmpv-2.dll` is not next to the program. If
+    /// the file is there but cannot be used, the first [`Player::open`] says so.
+    #[cfg(windows)]
+    pub fn for_window(
+        ctx: &egui::Context,
+        window: &impl raw_window_handle::HasWindowHandle,
+    ) -> Result<Self, PlayerError> {
+        let dll = mpv::dll_next_to_exe()?;
+        if !dll.is_file() {
+            return Err(PlayerError::LibMpvMissing);
+        }
+        let child = embed::ChildWindow::create(window).ok_or_else(|| {
+            PlayerError::Mpv("the window for the picture could not be made".to_owned())
+        })?;
+        let mut player = Self {
+            child: Some(child),
+            not_started: Some(dll),
+            egui_ctx: Some(ctx.clone()),
+            ..Self::with_defaults()
+        };
+        // libmpv starts like this; `state` reads "paused" anyway while nothing is loaded.
+        player.cache.state.paused = false;
+        Ok(player)
+    }
+
+    /// Starts libmpv, if that has not happened yet, and passes on what was set before.
+    #[cfg(windows)]
+    fn start_engine(&mut self) -> Result<(), PlayerError> {
+        let (Some(dll), Some(child), Some(ctx)) = (&self.not_started, &self.child, &self.egui_ctx)
+        else {
+            return Ok(());
+        };
+        self.mpv = Some(mpv::Mpv::new_embedded(dll, ctx, child.id())?);
+        self.not_started = None;
+        self.pass_on_settings();
+        Ok(())
+    }
+
+    /// Tells a libmpv that was just started what the cache says. What [`Player::open`] sets for
+    /// every file is left to it.
+    #[cfg(windows)]
+    fn pass_on_settings(&mut self) {
+        let set = self.cache.state.clone();
+        self.set_paused(set.paused);
+        self.set_volume(set.volume);
+        self.set_muted(set.muted);
+        self.set_speed(set.speed);
+        self.set_subtitle_delay(set.subtitle_delay);
+        self.set_subtitle_scale(set.subtitle_scale);
+        self.set_clear_voices(set.clear_voices);
+        self.set_fill(set.fill);
+    }
+
     /// Creates the player. Call once from eframe's app-creation closure, where the GL context
     /// is current.
     ///
     /// Fails with [`PlayerError::NoGlContext`] if eframe is not using its `glow` renderer, and
     /// with [`PlayerError::LibMpvMissing`] if `libmpv-2.dll` is not next to the program.
+    #[cfg(not(windows))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, PlayerError> {
         if cc.gl.is_none() {
             return Err(PlayerError::NoGlContext);
@@ -480,16 +554,6 @@ impl Player {
         let Some(gl_loader) = cc.get_proc_address.clone() else {
             return Err(PlayerError::NoGlContext);
         };
-        if let Some(child) = embed::ChildWindow::create(cc) {
-            let dll = mpv::dll_next_to_exe()?;
-            let mpv = mpv::Mpv::new_embedded(&dll, &cc.egui_ctx, child.id())?;
-            return Ok(Self {
-                child: Some(child),
-                mpv: Some(mpv),
-                egui_ctx: Some(cc.egui_ctx.clone()),
-                ..Self::with_defaults()
-            });
-        }
         let mpv = mpv::Mpv::new(&mpv::dll_next_to_exe()?, &cc.egui_ctx)?;
         let render = mpv.create_render_context(gl_loader, cc.egui_ctx.clone())?;
         Ok(Self {
@@ -508,8 +572,12 @@ impl Player {
             thumbs_failed: false,
             thumbs_asked: None,
             thumbs_idle: false,
+            #[cfg(not(windows))]
             video: None,
+            #[cfg(windows)]
             child: None,
+            #[cfg(windows)]
+            not_started: None,
             mpv: None,
             cache: Cache::new(),
             pending: Vec::new(),
@@ -542,6 +610,8 @@ impl Player {
     /// Opens a file and starts playing it. Returns as soon as the request is queued; the outcome
     /// arrives as [`PlayerEvent::FileLoaded`] or [`PlayerEvent::Error`].
     pub fn open(&mut self, path: &Path) -> Result<(), PlayerError> {
+        #[cfg(windows)]
+        self.start_engine()?;
         let Some(mpv) = &self.mpv else {
             return Err(PlayerError::OpenFailed(format!(
                 "no player engine is running: {}",
@@ -906,7 +976,7 @@ impl Player {
         self.thumbs_asked = Some(Instant::now());
         self.thumbs_idle = false;
         if let Some(ctx) = &self.egui_ctx {
-            // So that the file is let go even if nothing else causes a frame.
+            // So that the pictures are let go even if nothing else causes a frame.
             ctx.request_repaint_after(PREVIEW_IDLE + Duration::from_millis(100));
         }
         if let Some(thumbnailer) = &mut self.thumbs {
@@ -1007,8 +1077,7 @@ impl Player {
             thumbnailer.poll();
             // The preview instance must not keep a file open that is no longer the one playing
             // (an open file cannot be deleted or renamed on Windows).
-            // It also lets go when no preview was asked for in a while: a loaded preview holds
-            // a few hundred megabytes for a large video (issue 75).
+            // It also lets go of the finished pictures when none was asked for in a while.
             let unused = self.thumbs_asked.is_none_or(|at| at.elapsed() >= PREVIEW_IDLE);
             if thumbnailer.file().is_some() {
                 let other = thumbnailer.file() != self.cache.state.file.as_deref();
@@ -1028,24 +1097,24 @@ impl Player {
     /// Draws the current video frame into `rect`, on a black background. Shows a short message
     /// while no file is loaded.
     pub fn paint(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        #[cfg(windows)]
         if let Some(child) = &mut self.child {
             let playing = self.cache.state.file.is_some();
             child.place(ui.ctx(), rect, playing);
         }
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
-        match (&self.video, &self.cache.state.file) {
-            (Some(video), Some(_)) => video.paint(painter, rect),
-            _ => {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "No video loaded",
-                    egui::FontId::proportional(16.0),
-                    egui::Color32::GRAY,
-                );
-            }
+        #[cfg(not(windows))]
+        if let (Some(video), Some(_)) = (&self.video, &self.cache.state.file) {
+            return video.paint(painter, rect);
         }
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "No video loaded",
+            egui::FontId::proportional(16.0),
+            egui::Color32::GRAY,
+        );
     }
 }
 
@@ -1479,6 +1548,71 @@ mod tests {
         cache.apply_property("eof-reached", Value::Flag(true), &mut out);
         cache.report_end_of_file(&mut out);
         assert_eq!(out, vec![PlayerEvent::EndOfFile]);
+    }
+
+    /// A player as `for_window` makes it, with a hidden window and `dll` as its libmpv.
+    #[cfg(windows)]
+    fn player_not_started(dll: PathBuf) -> Player {
+        let mut p = Player {
+            child: Some(embed::ChildWindow::for_tests()),
+            not_started: Some(dll),
+            egui_ctx: Some(egui::Context::default()),
+            ..Player::with_defaults()
+        };
+        p.cache.state.paused = false;
+        p
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_libmpv_that_cannot_start_is_an_error_at_every_open_and_nothing_is_lost() {
+        let dll = std::env::temp_dir().join("rust-vp-no-such-folder").join("libmpv-2.dll");
+        let mut p = player_not_started(dll);
+        p.set_volume(35.0);
+        for _ in 0..2 {
+            assert!(matches!(p.open(Path::new("movie.mkv")), Err(PlayerError::LibMpvMissing)));
+            assert!(p.mpv.is_none() && p.poll_events().is_empty());
+        }
+        assert_eq!(p.state().volume, 35.0);
+    }
+
+    /// Needs the real libmpv and a film (any with a picture and at least 5 s): `RUST_VP_TEST_LIBMPV`
+    /// and `RUST_VP_TEST_FILM`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs libmpv and a test film; see the comment"]
+    fn the_real_libmpv_starts_with_the_first_file_and_hears_what_was_set_before() {
+        let dll = std::env::var_os("RUST_VP_TEST_LIBMPV").expect("RUST_VP_TEST_LIBMPV is set");
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let mut p = player_not_started(dll.into());
+        p.set_volume(35.0);
+        p.set_muted(true);
+        p.set_speed(1.5);
+        p.set_subtitle_delay(1.5);
+        p.set_subtitle_scale(1.2);
+        p.set_clear_voices(true);
+        p.set_fill(true);
+        assert!(p.poll_events().is_empty() && p.mpv.is_none(), "nothing runs before a file is opened");
+        assert!(p.state().paused, "nothing is loaded, so nothing is playing");
+
+        p.open(&film).expect("libmpv starts");
+        let end = Instant::now() + Duration::from_secs(20);
+        while p.state().position < 1.0 {
+            assert!(Instant::now() < end, "timed out: {:?}", p.state());
+            for event in p.poll_events() {
+                assert!(!matches!(event, PlayerEvent::Error(_)), "{event:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // By now libmpv has reported each of these itself, so this is what it uses.
+        let s = p.state();
+        assert_eq!((s.volume, s.muted, s.speed, s.paused), (35.0, true, 1.5, false));
+        // (libmpv keeps the scale in single precision.)
+        assert!(s.subtitle_delay == 1.5 && (s.subtitle_scale - 1.2).abs() < 1e-6);
+        assert!(s.clear_voices && s.fill);
+        // The next file does not start a second one.
+        p.open(&film).expect("queued");
+        assert!(p.not_started.is_none());
     }
 
     /// A player on the real libmpv, without a window: the picture goes nowhere until a render

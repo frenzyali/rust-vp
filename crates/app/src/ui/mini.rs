@@ -3,7 +3,7 @@
 //! on, the window's size and place are not remembered (see [`Mini::hides_window`]).
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Pos2, Vec2, ViewportCommand, ViewportInfo, WindowLevel};
+use egui::{Pos2, Vec2, ViewportCommand, ViewportInfo, WindowLevel};
 
 use crate::settings::WindowState;
 use crate::window;
@@ -170,7 +170,7 @@ impl Mini {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::Rect;
+    use egui::Rect;
 
     fn info(maximized: bool, fullscreen: bool) -> ViewportInfo {
         ViewportInfo {

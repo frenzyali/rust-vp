@@ -1,6 +1,5 @@
 //! Bottom controls bar. Text labels on purpose: egui's built-in fonts lack the media glyphs
 //! (they show as boxes). It shows the player's real state and returns what the user asked for.
-use eframe::egui;
 use rust_vp_player::{Chapter, PlaybackState};
 
 use super::extras;
