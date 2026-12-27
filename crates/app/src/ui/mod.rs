@@ -1300,8 +1300,9 @@ impl App {
             self.persist();
         }
 
-        let playing = state.as_ref().is_some_and(|st| st.file.is_some() && !st.paused && !self.finished);
-        self.updates.poll_download(&ctx, playing);
+        // Also a paused film, and the playlist, which is not kept: closing would lose the user's place.
+        let in_use = state.as_ref().is_some_and(|st| st.file.is_some()) || !self.playlist.is_empty();
+        self.updates.poll_download(&ctx, in_use);
 
         // Notice bar above the picture, so errors never cover the video.
         let startup_error = self.player.as_ref().err().map(ToString::to_string);

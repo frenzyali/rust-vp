@@ -29,7 +29,7 @@ enum Download {
     #[default]
     None,
     Running { rx: Receiver<Result<PathBuf, String>>, progress: Arc<update::Progress> },
-    /// Downloaded and checked, but a film is playing: the user says when.
+    /// Downloaded and checked, but the app is in use: the user says when.
     Ready(PathBuf),
 }
 
@@ -148,8 +148,9 @@ impl Updates {
         self.download = Download::Running { rx, progress };
     }
 
-    /// Follows the download. `playing`: a film is running, so it is not closed without asking.
-    pub fn poll_download(&mut self, ctx: &egui::Context, playing: bool) {
+    /// Follows the download. `in_use`: a file is open or the playlist has files, so the app is not
+    /// closed without asking.
+    pub fn poll_download(&mut self, ctx: &egui::Context, in_use: bool) {
         let Download::Running { rx, progress } = &self.download else { return };
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -161,7 +162,7 @@ impl Updates {
         };
         self.download = Download::None;
         match result {
-            Ok(installer) if playing => {
+            Ok(installer) if in_use => {
                 self.message = Some("The new version is ready. rust-vp closes, updates and starts again.".to_owned());
                 self.download = Download::Ready(installer);
             }
