@@ -1368,6 +1368,7 @@ impl App {
                                 pending.extend(controls::show_mini(ui, state.as_ref(), &mut self.controls));
                                 return;
                             }
+                            pending.extend(self.updates.row(ui));
                             let info = controls::PlaylistInfo {
                                 has_items: !self.playlist.is_empty(),
                                 shuffle: self.playlist.shuffle(),

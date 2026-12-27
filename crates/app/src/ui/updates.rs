@@ -197,27 +197,31 @@ impl Updates {
 
     /// The bar above the picture (nothing when there is nothing to say).
     pub fn bar(&self, ui: &mut egui::Ui) -> Option<Action> {
+        self.message.as_ref()?;
+        egui::Panel::top("update").show(ui, |ui| self.row(ui)).inner
+    }
+
+    /// What the bar says, with its buttons. Fullscreen shows it above the floating controls.
+    pub fn row(&self, ui: &mut egui::Ui) -> Option<Action> {
         let message = self.message.as_deref()?;
         let mut action = None;
-        egui::Panel::top("update").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(message);
-                let running = matches!(self.download, Download::Running { .. });
-                if self.newer.is_some() && !running {
-                    if self.can_install {
-                        let label = if matches!(self.download, Download::Ready(_)) { "Restart and update" } else { "Update now" };
-                        if ui.button(label).clicked() {
-                            action = Some(Action::UpdateNow);
-                        }
-                    }
-                    if ui.button("Open release page").clicked() {
-                        action = Some(Action::OpenReleasePage);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(message);
+            let running = matches!(self.download, Download::Running { .. });
+            if self.newer.is_some() && !running {
+                if self.can_install {
+                    let label = if matches!(self.download, Download::Ready(_)) { "Restart and update" } else { "Update now" };
+                    if ui.button(label).clicked() {
+                        action = Some(Action::UpdateNow);
                     }
                 }
-                if ui.small_button(if running { "Cancel" } else { "Dismiss" }).clicked() {
-                    action = Some(Action::DismissUpdate);
+                if ui.button("Open release page").clicked() {
+                    action = Some(Action::OpenReleasePage);
                 }
-            });
+            }
+            if ui.small_button(if running { "Cancel" } else { "Dismiss" }).clicked() {
+                action = Some(Action::DismissUpdate);
+            }
         });
         action
     }
