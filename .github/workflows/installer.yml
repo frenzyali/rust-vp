@@ -3,7 +3,7 @@
 name: installer
 on:
   pull_request:
-    paths: ['installer/**', 'assets/icon/**', '.github/workflows/installer.yml']
+    paths: ['installer/**', 'assets/icon/**', '.github/workflows/installer.yml', '.github/scripts/*vulkan*', '.github/scripts/check-libmpv-loads.rs']
   push:
     branches: [main]
   workflow_dispatch:
@@ -29,6 +29,15 @@ jobs:
           echo "af91fbd64da407caa519c5df7ac045e7306bba08fe71e839b154d835d08012c3  libmpv.7z" | sha256sum -c -
           7z e libmpv.7z libmpv-2.dll -r -odist -y
           test -f dist/libmpv-2.dll
+      - name: Build the Vulkan loader that libmpv needs (pinned source; missing on PCs with older graphics)
+        shell: bash
+        run: bash .github/scripts/build-vulkan-loader.sh dist
+      - name: Check that libmpv loads with only the files we ship
+        shell: bash
+        run: |
+          rustc --edition 2024 -o dist/check.exe .github/scripts/check-libmpv-loads.rs
+          dist/check.exe
+          rm -f dist/check.*
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup -y --no-progress

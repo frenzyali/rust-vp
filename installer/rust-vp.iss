@@ -47,6 +47,8 @@ Name: "openwith"; Description: "Show rust-vp in the ""Open with"" list of video 
 Source: "..\dist\rust-vp.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The video library, loaded at run time (LGPL): it must sit next to the program.
 Source: "..\dist\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
+; libmpv does not load without this one. Graphics drivers bring it, but not those for older cards.
+Source: "..\dist\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon\rust-vp.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Licenses: our own (Apache-2.0), and the text and source information for libmpv.
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LICENSE-rust-vp.txt"; Flags: ignoreversion

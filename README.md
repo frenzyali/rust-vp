@@ -141,7 +141,7 @@ cargo build --release -p rust-vp      # builds target/release/rust-vp.exe
 cargo test --workspace                # runs the tests
 ```
 
-Put `libmpv-2.dll` (the pinned build, checked by SHA-256, is published in this repository's `libmpv-mirror-…` release) next to `rust-vp.exe`. It is loaded at run time, so a missing file shows a message instead of a crash.
+Put `libmpv-2.dll` (the pinned build, checked by SHA-256, is published in this repository's `libmpv-mirror-…` release) next to `rust-vp.exe`. It is loaded at run time, so a missing file shows a message instead of a crash. libmpv itself needs a `vulkan-1.dll`: most graphics drivers bring one, and the installer includes one for PCs that have none.
 
 <details>
 <summary><b>📚 For contributors</b></summary>

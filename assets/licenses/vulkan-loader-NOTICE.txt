@@ -1,0 +1,8 @@
+rust-vp ships the Vulkan loader (vulkan-1.dll), which libmpv-2.dll needs in order to load. It is not part
+of rust-vp's own code. It is distributed under the Apache License 2.0; the text is the same as in
+LICENSE-rust-vp.txt (in this folder after installing) or https://www.apache.org/licenses/LICENSE-2.0
+
+  Built by rust-vp's own workflow from unmodified source: .github/scripts/build-vulkan-loader.sh
+  Source:  https://github.com/KhronosGroup/Vulkan-Loader   (v1.4.363, commit 9e9518d2c)
+  Headers: https://github.com/KhronosGroup/Vulkan-Headers  (v1.4.363, commit 6802bb473)
+  Copyright (c) The Khronos Group Inc., Valve Corporation, LunarG, Inc. and others
