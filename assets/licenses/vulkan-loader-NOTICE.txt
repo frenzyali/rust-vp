@@ -6,3 +6,48 @@ LICENSE-rust-vp.txt (in this folder after installing) or https://www.apache.org/
   Source:  https://github.com/KhronosGroup/Vulkan-Loader   (v1.4.363, commit 9e9518d2c)
   Headers: https://github.com/KhronosGroup/Vulkan-Headers  (v1.4.363, commit 6802bb473)
   Copyright (c) The Khronos Group Inc., Valve Corporation, LunarG, Inc. and others
+
+Some files inside it have their own licences, given here in full.
+
+---- cJSON (loader/cJSON.c, cJSON.h) and loader/loader_json.c, loader_json.h: MIT License ----
+
+  cJSON:
+  Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+
+  loader_json:
+  Copyright (c) 2015-2021 The Khronos Group Inc.
+  Copyright (c) 2015-2021 Valve Corporation
+  Copyright (c) 2015-2021 LunarG, Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+
+---- dirent_on_windows (loader/dirent_on_windows.c, dirent_on_windows.h) ----
+
+    Copyright Kevlin Henney, 1997, 2003, 2012. All rights reserved.
+    Copyright (c) 2015 The Khronos Group Inc.
+    Copyright (c) 2015 Valve Corporation
+    Copyright (c) 2015 LunarG, Inc.
+    Permission to use, copy, modify, and distribute this software and its
+    documentation for any purpose is hereby granted without fee, provided
+    that this copyright and permissions notice appear in all copies and
+    derivatives.
+
+    This software is supplied "as is" without express or implied warranty.
+
+    But that said, if there are any problems please get in touch.
