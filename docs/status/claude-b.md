@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-28 — Claude B (hold Space for double speed)
+**Done (PR):** holding `Space` plays at 2x and goes back to the speed before (and to paused, if it was) on release or when the window loses the keyboard; a tap still pauses, now when the key is released. The 2x is never saved. New file `ui/hold.rs`, 6 tests. **Not verified:** not tried on Windows.
+
 ## 2026-12-28 — Claude B (one-click updates)
 **Done (PR):** "Update now" in the new-version bar downloads the installer, checks size and SHA-256 against what GitHub recorded for the upload, runs it with only a progress window, and starts the new version. While a file is open or the playlist has files it waits for "Restart and update". Copies not made by the installer only get "Open release page", as before. New dependency: `sha2`. The installer workflow now also installs over a running copy on Windows. The installer must keep the name `rust-vp-setup.exe` in every release. **Limit:** the check trusts our GitHub releases; code signing would add a second lock. **Not verified:** the button itself on a Windows PC. Works from the release after the first one that contains it.
 

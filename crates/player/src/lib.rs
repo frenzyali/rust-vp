@@ -77,6 +77,21 @@ pub const LOOP_MIN: f64 = 0.5;
 /// loudest channel counts: in surround sound speech is often in one of six, and an average misses it.
 const CLEAR_VOICES_FILTER: &str = "lavfi=[acompressor=threshold=0.063:ratio=4:attack=20:release=300:makeup=3.16:link=maximum,alimiter=limit=0.95:level=disabled]";
 
+/// How the picture is drawn when the processor has to decode a large one (see
+/// [`Cache::wants_light_drawing`]). libmpv's usual way keeps several more copies of the full-size
+/// picture for a slightly smoother result. Nearly the same as libmpv's own profile `fast`.
+const LIGHT_DRAWING: &[(&str, &str)] = &[
+    ("scale", "bilinear"),
+    ("dscale", "bilinear"),
+    ("correct-downscaling", "no"),
+    ("linear-downscaling", "no"),
+    ("sigmoid-upscaling", "no"),
+];
+
+/// How long a file plays at least before it is judged by [`Cache::wants_light_drawing`]: by then libmpv has
+/// settled on a decoder.
+const DECODER_SETTLED: Duration = Duration::from_millis(500);
+
 /// The request id of the `loadfile` command, so that its answer can be told apart from the
 /// answers to seeks and the like.
 const OPEN_REQUEST: u64 = 1;
@@ -291,6 +306,8 @@ struct Cache {
     chapters: Vec<Chapter>,
     /// The hardware decoder libmpv is using, if any.
     hardware_decoder: Option<String>,
+    /// libmpv has said that the processor decodes the picture (not just that it does not know yet).
+    software_decoding: bool,
 }
 
 impl Cache {
@@ -304,7 +321,20 @@ impl Cache {
             tracks: Vec::new(),
             chapters: Vec::new(),
             hardware_decoder: None,
+            software_decoding: false,
         }
+    }
+
+    /// Whether this PC is better off with [`LIGHT_DRAWING`]: the graphics card cannot decode the
+    /// file, and the picture is full HD or larger. Such a PC has old graphics that share the
+    /// computer's memory, and is short of time as well (issue 124). `None` as long as libmpv has not
+    /// said both how it decodes and how large the picture is: a slow PC takes a while for that.
+    fn wants_light_drawing(&self) -> Option<bool> {
+        let (width, height) = self.state.video_size?;
+        if !self.software_decoding && self.hardware_decoder.is_none() {
+            return None;
+        }
+        Some(self.software_decoding && (width >= 1920 || height >= 1080))
     }
 
     /// The tracks of one kind (`"audio"` or `"sub"`), in the file's order.
@@ -391,9 +421,13 @@ impl Cache {
             }
             // "no" (or nothing) means software decoding.
             ("hwdec-current", Value::Text(name)) => {
+                self.software_decoding = name == "no";
                 self.hardware_decoder = (!name.is_empty() && name != "no").then_some(name);
             }
-            ("hwdec-current", _) => self.hardware_decoder = None,
+            ("hwdec-current", _) => {
+                self.software_decoding = false;
+                self.hardware_decoder = None;
+            }
             ("eof-reached", Value::Flag(true)) => self.report_end_of_file(out),
             // Seeking back from the end clears the flag: the next end of file is news again.
             ("eof-reached", Value::Flag(false)) => self.eof_reported = false,
@@ -469,6 +503,9 @@ pub struct Player {
     last_opened: Option<String>,
     /// The same for the last subtitle file.
     last_subtitle: Option<String>,
+    /// When the current file began to play, until it has been judged whether it needs
+    /// [`LIGHT_DRAWING`].
+    judge_since: Option<Instant>,
     /// Pictures being written: request id and file.
     saving: Vec<(u64, PathBuf)>,
     /// The request id for the next picture.
@@ -583,6 +620,7 @@ impl Player {
             pending: Vec::new(),
             last_opened: None,
             last_subtitle: None,
+            judge_since: None,
             saving: Vec::new(),
             next_picture: FIRST_PICTURE_REQUEST,
             saved_picture: None,
@@ -596,6 +634,14 @@ impl Player {
         let result = self.mpv.as_ref().map(call);
         if let Some(Err(error)) = result {
             self.pending.push(PlayerEvent::Error(error.to_string()));
+        }
+    }
+
+    /// Switches to [`LIGHT_DRAWING`] for the current file only: libmpv goes back by itself.
+    fn draw_lightly(&mut self) {
+        for (name, value) in LIGHT_DRAWING {
+            let name = format!("file-local-options/{name}");
+            self.send(|mpv| mpv.command_async(0, &["set", name.as_str(), value]));
         }
     }
 
@@ -1029,6 +1075,7 @@ impl Player {
                 mpv::Event::FileLoaded => {
                     self.cache.eof_reported = false;
                     self.cache.seek_hold_until = None;
+                    self.judge_since = Some(Instant::now());
                     out.push(PlayerEvent::FileLoaded);
                 }
                 // The seek is done: from now on libmpv's positions are the truth again.
@@ -1071,6 +1118,14 @@ impl Player {
                     self.cache.apply_property(&name, value, &mut out);
                 }
                 mpv::Event::Shutdown => {}
+            }
+        }
+        if self.judge_since.is_some_and(|since| since.elapsed() >= DECODER_SETTLED)
+            && let Some(light) = self.cache.wants_light_drawing()
+        {
+            self.judge_since = None;
+            if light {
+                self.draw_lightly();
             }
         }
         if let Some(thumbnailer) = &mut self.thumbs {
@@ -1185,6 +1240,42 @@ mod tests {
         assert_eq!(cache.state.subtitle_delay, SUBTITLE_DELAY_MAX);
         assert_eq!(cache.state.subtitle_scale, SUBTITLE_SCALE_MIN);
         assert!(out.is_empty(), "these are settings, not events");
+    }
+
+    #[test]
+    fn only_large_pictures_that_the_processor_decodes_are_drawn_lightly() {
+        let judged = |decoder: Value, width, height| {
+            let mut cache = Cache::new();
+            let mut out = Vec::new();
+            cache.apply_property("hwdec-current", decoder, &mut out);
+            cache.apply_property("dwidth", Value::Int(width), &mut out);
+            cache.apply_property("dheight", Value::Int(height), &mut out);
+            cache.wants_light_drawing()
+        };
+        let text = |name: &str| Value::Text(name.to_owned());
+        assert_eq!(judged(text("no"), 3840, 2160), Some(true));
+        assert_eq!(judged(text("no"), 1920, 800), Some(true));
+        assert_eq!(judged(text("no"), 1080, 1920), Some(true));
+        assert_eq!(judged(text("no"), 1280, 720), Some(false), "small ones cost little");
+        assert_eq!(judged(text("d3d11va"), 3840, 2160), Some(false), "the graphics card does the work");
+        assert_eq!(judged(text(""), 3840, 2160), None, "not known yet");
+        assert_eq!(judged(Value::None, 3840, 2160), None, "not known yet");
+        assert_eq!(judged(text("no"), 0, 0), None, "the size is not known yet");
+    }
+
+    #[test]
+    fn a_file_is_judged_only_once_the_size_and_the_decoder_are_known() {
+        let long_ago = Instant::now().checked_sub(DECODER_SETTLED * 2).expect("the clock has run for a second");
+        let mut p = Player { judge_since: Some(long_ago), ..Player::with_defaults() };
+        let mut out = Vec::new();
+        p.cache.apply_property("hwdec-current", Value::Text("no".to_owned()), &mut out);
+        p.poll_events();
+        assert!(p.judge_since.is_some(), "a slow PC has not shown the first picture yet");
+
+        p.cache.apply_property("dwidth", Value::Int(3840), &mut out);
+        p.cache.apply_property("dheight", Value::Int(2160), &mut out);
+        p.poll_events();
+        assert!(p.judge_since.is_none(), "judged, and only once");
     }
 
     #[test]

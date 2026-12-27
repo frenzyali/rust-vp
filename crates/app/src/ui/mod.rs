@@ -9,6 +9,7 @@ mod actions;
 mod controls;
 mod extras;
 mod folder;
+mod hold;
 mod mini;
 mod playlist_panel;
 mod sleep;
@@ -29,6 +30,7 @@ use crate::settings::{self, ResumeEntry, Saver, Settings};
 use crate::window;
 use actions::{Action, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
 use extras::Extra;
+use hold::Hold;
 use sleep::Sleep;
 
 /// Seconds a plain arrow key seeks; with Shift it is the long jump.
@@ -162,6 +164,8 @@ pub struct App {
     sleep: Sleep,
     /// The small always-on-top window.
     mini: mini::Mini,
+    /// Space held for double speed.
+    hold: Hold,
     /// Short messages and the half-set section to repeat.
     extras: extras::Extras,
 }
@@ -224,6 +228,7 @@ impl App {
             next_episode: None,
             sleep: Sleep::Off,
             mini: mini::Mini::default(),
+            hold: Hold::default(),
             extras: extras::Extras::default(),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
@@ -313,6 +318,7 @@ impl App {
     fn play(&mut self, path: &Path, chosen: bool) {
         self.notice = None;
         self.finished = false;
+        self.hold.new_file();
         self.extras.section_start = None;
         // Keep where the file we are leaving was, before the numbers change.
         self.remember_position(true);
@@ -806,7 +812,6 @@ impl App {
                 return;
             }
             let seek = if i.modifiers.shift { SEEK_STEP_LONG } else { SEEK_STEP };
-            if i.key_pressed(egui::Key::Space) { out.push(Action::TogglePause); }
             if i.key_pressed(egui::Key::ArrowLeft) { out.push(Action::SeekBy(-seek)); }
             if i.key_pressed(egui::Key::ArrowRight) { out.push(Action::SeekBy(seek)); }
             if i.key_pressed(egui::Key::ArrowUp) { out.push(Action::VolumeBy(VOLUME_STEP)); }
@@ -1113,7 +1118,10 @@ impl App {
                     self.notice = Some(error.to_string());
                 }
             }
-            Action::SetSpeed(speed) => player.set_speed(speed),
+            Action::SetSpeed(speed) => {
+                self.hold.speed_chosen();
+                player.set_speed(speed);
+            }
             Action::SubtitleDelayBy(delta) => {
                 player.set_subtitle_delay(actions::step_tenths(player.state().subtitle_delay, delta));
             }
@@ -1123,6 +1131,7 @@ impl App {
             }
             Action::SubtitleScaleReset => player.set_subtitle_scale(1.0),
             Action::StepSpeed(faster) => {
+                self.hold.speed_chosen();
                 let speed = player.state().speed;
                 player.set_speed(actions::step_speed(speed, faster));
             }
@@ -1190,6 +1199,7 @@ impl App {
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.sleep_tick(ctx);
         self.poll_player(ctx);
+        self.hold_focus_check(ctx);
         let keys = self.media_keys.as_ref().map(MediaKeys::pressed).unwrap_or_default();
         for key in keys {
             let paused = self.player.as_ref().is_ok_and(|p| p.state().paused);
@@ -1276,16 +1286,17 @@ impl App {
             if self.finished && !st.paused && st.duration > 0.0 && st.position < st.duration - 1.0 {
                 self.finished = false;
             }
+            let speed = self.hold.lasting_speed(st.speed);
             // Volume, mute, speed and subtitle size are remembered as soon as they change.
             if (st.volume - self.settings.volume).abs() > 0.01
                 || st.muted != self.settings.muted
-                || (st.speed - self.settings.speed).abs() > 0.001
+                || (speed - self.settings.speed).abs() > 0.001
                 || (st.subtitle_scale - self.settings.subtitle_scale).abs() > 0.001
                 || st.clear_voices != self.settings.clear_voices
             {
                 self.settings.volume = st.volume;
                 self.settings.muted = st.muted;
-                self.settings.speed = st.speed;
+                self.settings.speed = speed;
                 self.settings.subtitle_scale = st.subtitle_scale;
                 self.settings.clear_voices = st.clear_voices;
                 self.persist();
@@ -1294,6 +1305,7 @@ impl App {
         self.remember_position(false);
 
         let mut pending: Vec<Action> = Self::input_actions(&ctx);
+        pending.extend(self.hold_tick(&ctx));
         pending.extend(self.poll_dialog());
         pending.extend(self.poll_scan());
         pending.extend(self.poll_online());
