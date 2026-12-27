@@ -100,7 +100,7 @@ Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole f
 | `G`, `H` | subtitles 0.1 s earlier / later (hold `Shift` for 1 s) |
 | `[` `]` `=` | slower, faster, normal speed |
 | `Page Up`, `Page Down` | previous, next chapter |
-| `A`, `Z` | step through picture shapes (fill the screen, 16:9, 4:3, 2.35:1), zoom |
+| `A`, `Z` | step through picture shapes (fill the screen, 16:9, 4:3, 2.35:1) for this file, zoom |
 | `C` | save the current picture as a file in `Pictures\rust-vp` |
 | `B` | repeat a section: press at its start, at its end, and once more to stop |
 | `L` | show / hide the playlist |
@@ -113,7 +113,7 @@ Point at the seek bar to see a small picture of that moment.
 <details>
 <summary><b>💾 What it remembers, and where</b></summary>
 
-Volume, mute, playback speed, subtitle size, clear voices, fill the screen, shuffle, repeat, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Recent → Clear history* forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
+Volume, mute, playback speed, subtitle size, clear voices, fill the screen (when ticked in the Picture menu), shuffle, repeat, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Recent → Clear history* forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
 </details>
 
 ## 💬 Subtitles
