@@ -234,7 +234,7 @@ impl App {
             subtitle_lookup: None,
             preview_texture: None,
             online: Online::Closed,
-            updates: updates::Updates::default(),
+            updates: updates::Updates::new(),
             key_input: String::new(),
             media_keys,
             instance: Some(primary.listen({
@@ -1081,6 +1081,7 @@ impl App {
                 return self.persist();
             }
             Action::CheckForUpdate => return self.updates.check_now(ctx),
+            Action::UpdateNow => return self.updates.update_now(ctx),
             Action::OpenReleasePage => return self.updates.open_page(),
             Action::DismissUpdate => return self.updates.dismiss(),
             Action::Extra(extra) => return self.apply_extra(extra),
@@ -1172,6 +1173,7 @@ impl App {
             | Action::ExitFullscreen
             | Action::ToggleUpdateCheck
             | Action::CheckForUpdate
+            | Action::UpdateNow
             | Action::OpenReleasePage
             | Action::DismissUpdate
             | Action::Extra(_)
@@ -1297,6 +1299,9 @@ impl App {
         if self.updates.poll(&mut self.settings) {
             self.persist();
         }
+
+        let playing = state.as_ref().is_some_and(|st| st.file.is_some() && !st.paused && !self.finished);
+        self.updates.poll_download(&ctx, playing);
 
         // Notice bar above the picture, so errors never cover the video.
         let startup_error = self.player.as_ref().err().map(ToString::to_string);

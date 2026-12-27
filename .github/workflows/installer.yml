@@ -39,6 +39,28 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer\rust-vp.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Get-ChildItem installer-out
+      - name: Try "Update now" (install, then install again over the running app)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          # The same options as in crates/app/src/update.rs.
+          $options = '/SILENT', '/NORESTART', '/startapp=1'
+          function Install {
+            $setup = Start-Process installer-out\rust-vp-setup.exe -ArgumentList $options -PassThru
+            if (-not $setup.WaitForExit(120000)) { throw "The installer did not finish" }
+            if ($setup.ExitCode -ne 0) { throw "The installer failed with exit code $($setup.ExitCode)" }
+            Start-Sleep 5
+            $app = @(Get-Process rust-vp -ErrorAction SilentlyContinue)
+            if ($app.Count -ne 1) { throw "Expected one running rust-vp, found $($app.Count)" }
+            $app[0]
+          }
+          $first = Install
+          # can_install in update.rs looks for this file.
+          if (-not (Test-Path (Join-Path (Split-Path $first.Path) unins000.exe))) { throw "No unins000.exe beside the app" }
+          $second = Install
+          if ($second.Id -eq $first.Id) { throw "The old copy is still running" }
+          "Updated: process $($first.Id) was replaced by $($second.Id), $($second.Path)"
+          Stop-Process -Id $second.Id
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rust-vp-installer

@@ -112,6 +112,14 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 
 [Run]
 Filename: "{app}\rust-vp.exe"; Description: "Start rust-vp"; Flags: nowait postinstall skipifsilent unchecked
+; "Update now" in the app runs this installer with /SILENT /startapp=1: start the new version again.
+Filename: "{app}\rust-vp.exe"; Flags: nowait; Check: StartAfterUpdate
+
+[Code]
+function StartAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:startapp|0}') = '1');
+end;
 
 ; The settings file (%APPDATA%\rust-vp\settings.json) is left alone when uninstalling: it is the
 ; user's own data (recent files, where each movie was left off).

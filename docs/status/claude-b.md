@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-28 — Claude B (one-click updates)
+**Done (PR):** "Update now" in the new-version bar downloads the installer, checks size and SHA-256 against what GitHub recorded for the upload, runs it with only a progress window, and starts the new version. While a film plays it waits for "Restart and update". Copies not made by the installer only get "Open release page", as before. New dependency: `sha2`. The installer workflow now also installs over a running copy on Windows. The installer must keep the name `rust-vp-setup.exe` in every release. **Limit:** the check trusts our GitHub releases; code signing would add a second lock. **Not verified:** the button itself on a Windows PC. Works from the release after the first one that contains it.
+
 ## 2026-12-25 — Claude B (ready for code signing)
 **Done (PR):** the .exe and installer carry the product name and version, and the README's code signing policy has team roles and a privacy statement, for the SignPath application. **Not verified:** the file details on a real Windows PC.
 

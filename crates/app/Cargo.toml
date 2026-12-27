@@ -15,6 +15,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Online subtitles (SubDL): HTTPS through the operating system's own TLS (Windows: SChannel) and unzip.
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+# Checks a downloaded update against the checksum GitHub has on record.
+sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Windows: our own window, drawn without OpenGL (see shell/mod.rs). eframe must stay out of this list:

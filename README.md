@@ -126,8 +126,8 @@ Volume, mute, playback speed, subtitle size, clear voices, fill the screen, shuf
 ## 🔒 Privacy
 
 - **No telemetry, no accounts, no ads.** The program does not "phone home".
-- Only two things ever use the internet, and only if you ask: *Find subtitles online…* and the new-version check. *Find subtitles online…* sends the **file name** of the video (not the video), the language you picked, and your internet address (as any website sees). It never runs by itself.
-- **New versions:** *Updates → Tell me when a new version is out* is **off** unless you switch it on; then the app asks GitHub at most once a day. *Check now* asks once when you press it. GitHub sees your internet address; nothing about you or your files is sent, and nothing is downloaded or installed.
+- Only two things ever use the internet, and only if you ask: *Find subtitles online…* and new versions (the check and *Update now*). *Find subtitles online…* sends the **file name** of the video (not the video), the language you picked, and your internet address (as any website sees). It never runs by itself.
+- **New versions:** *Updates → Tell me when a new version is out* is **off** unless you switch it on; then the app asks GitHub at most once a day. *Check now* asks once when you press it. GitHub sees your internet address; nothing about you or your files is sent. *Update now* (only when you press it) downloads the new installer from this repository's releases, checks that it is exactly the published file (SHA-256), installs it and starts the app again.
 - Everything you set stays on your PC in `%APPDATA%\rust-vp\settings.json` (see above).
 - While a file is loaded, its **file name** is given to Windows for the media box (the one that appears with the volume or media keys, also on the lock screen). It stays on your PC.
 - The "one window" feature talks only to itself on your own PC (`127.0.0.1`); nothing leaves your computer.
