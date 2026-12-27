@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-28 — Claude B (hold Space for double speed)
+**Done (PR):** holding `Space` plays at 2x and goes back to the speed before (and to paused, if it was) on release or when the window loses the keyboard; a tap still pauses, now when the key is released. The 2x is never saved. New file `ui/hold.rs`, 5 tests. **Not verified:** not tried on Windows.
+
 ## 2026-12-25 — Claude B (ready for code signing)
 **Done (PR):** the .exe and installer carry the product name and version, and the README's code signing policy has team roles and a privacy statement, for the SignPath application. **Not verified:** the file details on a real Windows PC.
 
