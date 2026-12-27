@@ -56,6 +56,10 @@ impl Extras {
         self.message = Some((text.into(), Instant::now()));
     }
 
+    pub fn quiet(&mut self) {
+        self.message = None;
+    }
+
     /// Draws the message over the video (an `Area`, so that the video window does not hide it).
     pub fn show_message(&mut self, ctx: &egui::Context) {
         let Some((text, since)) = &self.message else { return };

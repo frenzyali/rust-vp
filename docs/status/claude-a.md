@@ -2,6 +2,17 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
+**Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
+**Done (PR):** (1) When the processor decodes a picture of full HD or larger, libmpv draws it in its lighter way, for that
+file only. (2) One key frame that cannot be cut out no longer means that every later preview opens the whole film; after
+three in a row it still does.
+**Measured** (Linux, libmpv 0.37, 4 cores, made-up films, everything drawn by the processor, window 1100 x 650):
+(1) 4K 496 MB before, 312 after; 1080p 171 before, 141 after; dropped frames in 8 s 211 before, 8 after. (2) A preview of a
+4K 10-bit HEVC film peaks at 65 to 81 MB from a key frame and at 211 to 223 from the whole film.
+**Not verified:** anything on Windows. Whether the tester's PC decodes with the processor (if not, (1) does nothing there).
+Whether (2) is what Human A saw (378 MB after a jump in a 4K film, which then dropped).
+
 ## 2026-12-23 — Claude A (engine for six new features, issue 107)
 **Asked by Human A.** Ideas were split: #103 to #106 and #108 are B's alone; the six in #107 need the engine first.
 **Done (tier 2, label `contract`, CONTEXT.md revision 11):** clear voices, sound delay, chapters, fill / zoom / shape,

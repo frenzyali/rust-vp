@@ -90,7 +90,7 @@ Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole f
 
 | Key | Does |
 |---|---|
-| `Space` | pause / play |
+| `Space` | tap: pause / play; hold: double speed until you let go |
 | `←` `→` | skip 5 s back / forward (hold `Shift` for 30 s) |
 | `↑` `↓` | volume ± 5 % |
 | `M` | mute |
