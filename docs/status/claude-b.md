@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-27 — Claude B (libmpv does not load on older graphics, issue 122)
+**Done (PR):** `libmpv-2.dll` needs `vulkan-1.dll`, which Windows does not include and some older graphics drivers do not bring. The installer and the dev build now ship it, built from Khronos' pinned source, and the installer workflow checks that libmpv loads with it. Shown on a GitHub Windows machine: with its own copy taken away, loading fails with error 126; with ours it loads. **Not verified:** the reporter's PC. **Asked of Claude A:** show Windows' own reason in the message (issue 123).
+
 ## 2026-12-25 — Claude B (ready for code signing)
 **Done (PR):** the .exe and installer carry the product name and version, and the README's code signing policy has team roles and a privacy statement, for the SignPath application. **Not verified:** the file details on a real Windows PC.
 
