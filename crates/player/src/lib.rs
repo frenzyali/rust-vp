@@ -88,7 +88,7 @@ const LIGHT_DRAWING: &[(&str, &str)] = &[
     ("sigmoid-upscaling", "no"),
 ];
 
-/// How long a file plays before it is judged by [`Cache::wants_light_drawing`]: by then libmpv has
+/// How long a file plays at least before it is judged by [`Cache::wants_light_drawing`]: by then libmpv has
 /// settled on a decoder.
 const DECODER_SETTLED: Duration = Duration::from_millis(500);
 
@@ -327,10 +327,14 @@ impl Cache {
 
     /// Whether this PC is better off with [`LIGHT_DRAWING`]: the graphics card cannot decode the
     /// file, and the picture is full HD or larger. Such a PC has old graphics that share the
-    /// computer's memory, and is short of time as well (issue 124).
-    fn wants_light_drawing(&self) -> bool {
-        self.software_decoding
-            && self.state.video_size.is_some_and(|(width, height)| width >= 1920 || height >= 1080)
+    /// computer's memory, and is short of time as well (issue 124). `None` as long as libmpv has not
+    /// said both how it decodes and how large the picture is: a slow PC takes a while for that.
+    fn wants_light_drawing(&self) -> Option<bool> {
+        let (width, height) = self.state.video_size?;
+        if !self.software_decoding && self.hardware_decoder.is_none() {
+            return None;
+        }
+        Some(self.software_decoding && (width >= 1920 || height >= 1080))
     }
 
     /// The tracks of one kind (`"audio"` or `"sub"`), in the file's order.
@@ -1116,9 +1120,11 @@ impl Player {
                 mpv::Event::Shutdown => {}
             }
         }
-        if self.judge_since.is_some_and(|since| since.elapsed() >= DECODER_SETTLED) {
+        if self.judge_since.is_some_and(|since| since.elapsed() >= DECODER_SETTLED)
+            && let Some(light) = self.cache.wants_light_drawing()
+        {
             self.judge_since = None;
-            if self.cache.wants_light_drawing() {
+            if light {
                 self.draw_lightly();
             }
         }
@@ -1247,13 +1253,29 @@ mod tests {
             cache.wants_light_drawing()
         };
         let text = |name: &str| Value::Text(name.to_owned());
-        assert!(judged(text("no"), 3840, 2160));
-        assert!(judged(text("no"), 1920, 800));
-        assert!(judged(text("no"), 1080, 1920));
-        assert!(!judged(text("no"), 1280, 720), "small ones cost little");
-        assert!(!judged(text("d3d11va"), 3840, 2160), "the graphics card does the work");
-        assert!(!judged(text(""), 3840, 2160), "not known yet");
-        assert!(!judged(Value::None, 3840, 2160), "not known yet");
+        assert_eq!(judged(text("no"), 3840, 2160), Some(true));
+        assert_eq!(judged(text("no"), 1920, 800), Some(true));
+        assert_eq!(judged(text("no"), 1080, 1920), Some(true));
+        assert_eq!(judged(text("no"), 1280, 720), Some(false), "small ones cost little");
+        assert_eq!(judged(text("d3d11va"), 3840, 2160), Some(false), "the graphics card does the work");
+        assert_eq!(judged(text(""), 3840, 2160), None, "not known yet");
+        assert_eq!(judged(Value::None, 3840, 2160), None, "not known yet");
+        assert_eq!(judged(text("no"), 0, 0), None, "the size is not known yet");
+    }
+
+    #[test]
+    fn a_file_is_judged_only_once_the_size_and_the_decoder_are_known() {
+        let long_ago = Instant::now().checked_sub(DECODER_SETTLED * 2).expect("the clock has run for a second");
+        let mut p = Player { judge_since: Some(long_ago), ..Player::with_defaults() };
+        let mut out = Vec::new();
+        p.cache.apply_property("hwdec-current", Value::Text("no".to_owned()), &mut out);
+        p.poll_events();
+        assert!(p.judge_since.is_some(), "a slow PC has not shown the first picture yet");
+
+        p.cache.apply_property("dwidth", Value::Int(3840), &mut out);
+        p.cache.apply_property("dheight", Value::Int(2160), &mut out);
+        p.poll_events();
+        assert!(p.judge_since.is_none(), "judged, and only once");
     }
 
     #[test]
