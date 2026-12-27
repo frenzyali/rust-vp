@@ -70,6 +70,13 @@ impl Hold {
             *self = Self::Idle;
         }
     }
+
+    /// Another file starts: the pause belonged to the one before.
+    pub fn new_file(&mut self) {
+        if let Self::Fast { paused, .. } = self {
+            *paused = false;
+        }
+    }
 }
 
 impl App {
@@ -195,5 +202,12 @@ mod tests {
         hold.speed_chosen();
         assert_eq!(hold.lasting_speed(3.0), 3.0);
         assert_eq!(hold.step(RELEASE, Instant::now()), Step::Nothing, "the chosen speed stays");
+    }
+
+    #[test]
+    fn a_file_that_starts_during_a_hold_is_not_paused_by_the_release() {
+        let mut hold = Hold::Fast { back: 1.0, paused: true };
+        hold.new_file();
+        assert_eq!(hold.step(RELEASE, Instant::now()), Step::End { back: 1.0, paused: false });
     }
 }

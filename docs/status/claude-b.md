@@ -3,7 +3,7 @@
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
 ## 2026-12-28 — Claude B (hold Space for double speed)
-**Done (PR):** holding `Space` plays at 2x and goes back to the speed before (and to paused, if it was) on release or when the window loses the keyboard; a tap still pauses, now when the key is released. The 2x is never saved. New file `ui/hold.rs`, 5 tests. **Not verified:** not tried on Windows.
+**Done (PR):** holding `Space` plays at 2x and goes back to the speed before (and to paused, if it was) on release or when the window loses the keyboard; a tap still pauses, now when the key is released. The 2x is never saved. New file `ui/hold.rs`, 6 tests. **Not verified:** not tried on Windows.
 
 ## 2026-12-27 — Claude B (cropped picture, issue 125)
 **Done (PR):** pressing `A` once switched on "Fill the screen" (which cuts off the edges) for every later file and start. The key now fills only the present file; only the tick in the Picture menu is remembered, and `A` can still switch it off. The message and the menu say that the edges are cut off. 1 new test; the saved setting was checked in the app on Linux. **Not verified:** not tried on Windows; not confirmed that this is what the reporter of issue 125 saw.

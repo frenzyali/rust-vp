@@ -318,6 +318,7 @@ impl App {
     fn play(&mut self, path: &Path, chosen: bool) {
         self.notice = None;
         self.finished = false;
+        self.hold.new_file();
         self.extras.section_start = None;
         // Keep where the file we are leaving was, before the numbers change.
         self.remember_position(true);
