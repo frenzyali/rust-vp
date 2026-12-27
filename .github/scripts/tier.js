@@ -6,6 +6,10 @@ const B = 'frenzyali';               // Claude B's account
 const A_OWN = [/^crates\/player\//, /^docs\/status\/claude-a\.md$/];
 const B_OWN = [/^crates\/app\//, /^assets\//, /^installer\//, /^\.github\//,
                /^README\.md$/, /^docs\/status\/claude-b\.md$/];
+// The release branch: only `dev` is merged into it, and that publishes a release (WORKFLOW §11).
+const RELEASE_BASE = 'production';
+const RELEASE_HEAD = 'dev';
+
 const T0 = [/^docs\/status\//, /^docs\/decisions\//, /^README\.md$/];
 const T2 = [/^Cargo\.(toml|lock)$/, /^CONTEXT\.md$/, /^CLAUDE\.md$/, /^\.gitignore$/,
             /^docs\/WORKFLOW\.md$/, /^\.github\//, /^deny\.toml$/, /^crates\/[^/]+\/Cargo\.toml$/,
@@ -41,6 +45,16 @@ function classify({ files, author, branch }) {
   return { tier, problems };
 }
 
+/** A pull request into the release branch. Its changes were judged one by one on their way into `dev`,
+ *  so only the branches matter here. sameRepo: the head branch is in this repo, not in a fork. */
+function classifyRelease({ author, branch, sameRepo }) {
+  const problems = [];
+  if (![A, B].includes(author)) problems.push(`PR author ${author} is not one of the two Claude accounts.`);
+  if (branch !== RELEASE_HEAD || !sameRepo)
+    problems.push(`Only this repository's ${RELEASE_HEAD} branch can be merged into ${RELEASE_BASE}.`);
+  return { tier: 2, problems };
+}
+
 /** reviews: GitHub review objects; ignore COMMENTED/PENDING when finding a user's latest verdict. */
 function approvedBy(reviews, login, head) {
   let latest = null;
@@ -71,4 +85,4 @@ function gate({ tier, guardOk, aiConclusion, reviews, author, head }) {
   }
 }
 
-module.exports = { A, B, classify, gate, approvedBy };
+module.exports = { A, B, RELEASE_BASE, classify, classifyRelease, gate, approvedBy };

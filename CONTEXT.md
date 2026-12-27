@@ -88,13 +88,13 @@ The owners reviewed the plan and decided the following. These are **final** unle
 |---|---|
 | Name | **`rust-vp`** = *Rust Video Player*. Repo, crate and binary are all `rust-vp` (in Rust code the crate path is `rust_vp`). Replace every `rplay` / `rvp` with `rust-vp`. |
 | License | **Apache-2.0** — the `LICENSE` file is already in the repo (added by frenzyali). Set `license = "Apache-2.0"` in `Cargo.toml`. Open source, but the owners also use it daily. (Dual MIT OR Apache-2.0 was the earlier idea; the owners went with the single Apache license. Changing it later needs both humans.) |
-| Repo | **https://github.com/frenzyali/rust-vp** (public). **shahmeerA1 is already a collaborator** with write access. Work happens on branches `a/<topic>` and `b/<topic>`; `main` is protected by convention (no direct commits after the initial setup commits). |
+| Repo | **https://github.com/frenzyali/rust-vp** (public). **shahmeerA1 is already a collaborator** with write access. Work happens on branches `a/<topic>` and `b/<topic>`; they are merged into `dev`, and `dev` is merged into `production` to publish a release (WORKFLOW.md §11). Both are protected: no direct commits. |
 | Roles | **Claude A = shahmeerA1's PC** (engine/video). **Claude B = frenzyali's PC** (shell/UI/packaging). |
 | Contract fix #1 | `Player::new` now takes the eframe creation context (see section 4). The renderer cannot be built before the OpenGL context exists. |
 | Contract fix #2 | Player is UI-thread-only (not `Send`); `state()` reads cached values, never calls mpv synchronously. |
 | Milestone 4 | Crash isolation **changes the paint path** (a child process cannot draw on our GL context). It stays optional. When we get there, `paint()` is reimplemented; the rest of the API must not change. Do not design M0–M3 around it. |
 | libmpv build | Both PCs use the **same pinned libmpv build**, an **LGPL** build (not GPL) so our Apache-2.0 license is not contaminated. Record source URL + version + date in `docs/status/claude-a.md`. The `libmpv2` crate also needs an import library (`mpv.lib`) at build time, not just the DLL. A documents how to generate/obtain it. |
-| CI | Add GitHub Actions on `windows-latest`: `cargo build` + `cargo clippy -- -D warnings` + `cargo test` on every PR, so `main` stays buildable without the humans checking. Owned by B (`.github/**`), but A must tell B in `docs/status/claude-a.md` exactly how CI should obtain libmpv + `mpv.lib`. |
+| CI | Add GitHub Actions on `windows-latest`: `cargo build` + `cargo clippy -- -D warnings` + `cargo test` on every PR, so `dev` stays buildable without the humans checking. Owned by B (`.github/**`), but A must tell B in `docs/status/claude-a.md` exactly how CI should obtain libmpv + `mpv.lib`. |
 
 **Immediate asks**
 - **Claude A:** acknowledge this revision in STATUS.md, update any plans/stubs to the new contract (section 4), and do milestone 0 stubs first. Tell B (via STATUS.md) the libmpv download source, version, and `mpv.lib` steps.
@@ -289,7 +289,7 @@ Don't start milestone N+1 until both halves of N are merged and a human has test
 
 See **`docs/WORKFLOW.md`**: branches, PR tiers, automated review and merge, CI, dev builds,
 the session routine, and the humans' role. Short version:
-- `main` is always buildable; never commit to it directly. Branches `a/<topic>` / `b/<topic>`.
+- `dev` is always buildable; never commit to it or to `production` directly. Branches `a/<topic>` / `b/<topic>`.
 - Small PRs, squash-merged automatically once checks and the required reviewer pass.
 - Never commit `target/`, `libmpv-2.dll`, `mpv.lib`, or personal settings files.
 
@@ -315,7 +315,7 @@ relay messages. Details: `docs/WORKFLOW.md` §4 and §7.
 Milestones 0 to 2 are done and tested by both humans on Windows. Milestone 3 (polish and ship) is almost done.
 
 - [x] Arke analyzed, approach chosen (libmpv + egui); name `rust-vp`, license Apache-2.0, roles decided
-- [x] GitHub repo (`frenzyali/rust-vp`) with both humans as owners; `main` is always buildable; CI, ownership guard, AI review and merge gate run on every PR
+- [x] GitHub repo (`frenzyali/rust-vp`) with both humans as owners; `dev` is always buildable; CI, ownership guard, AI review and merge gate run on every PR
 - [x] Milestone 0 skeleton, milestone 1 plays a video, milestone 2 everyday use (playlist, resume, recent files, audio/subtitle tracks, speed, fullscreen, settings that survive damage)
 - [x] Milestone 3 so far: app icon and theme, installer with "Open with", window size and place remembered, subtitle delay and size, drag a folder, subtitles found beside a video, subtitles from the internet (SubDL, opt-in), seek-bar preview pictures, plain-language error messages, one window only (a second start hands its files to the running copy; tested by Human B on Windows)
 - [x] libmpv: pinned LGPL build (SHA-256 checked), kept in our own release `libmpv-mirror-2026-12-19-af46702b05` so builds do not depend on the upstream site

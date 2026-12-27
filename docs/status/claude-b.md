@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-28 — Claude B (dev and production branches)
+**Done (PR):** work goes into `dev` (today's `main`, to be renamed), and merging `dev` into `production` builds the installer and publishes the release with the notes from `docs/releases/` (WORKFLOW.md §11). New check `release-check` on those PRs; the guard lets only `dev` into `production`. **Not verified:** the publishing step itself; the first real release is its first run.
+
 ## 2026-12-25 — Claude B (ready for code signing)
 **Done (PR):** the .exe and installer carry the product name and version, and the README's code signing policy has team roles and a privacy statement, for the SignPath application. **Not verified:** the file details on a real Windows PC.
 

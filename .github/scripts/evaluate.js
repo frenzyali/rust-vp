@@ -1,6 +1,6 @@
 // Runs from TRUSTED code (the default branch) via guard.yml. Never checks out or runs PR code.
 // Posts two check runs on the PR's head commit: `ownership-guard` and `merge-gate`.
-const { classify, gate } = require('./tier.js');
+const { RELEASE_BASE, classify, classifyRelease, gate } = require('./tier.js');
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo } = context.repo;
@@ -21,7 +21,9 @@ module.exports = async ({ github, context, core }) => {
   const author = pr.user.login;
 
   const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
-  const { tier, problems } = classify({ files, author, branch: pr.head.ref });
+  const { tier, problems } = pr.base.ref === RELEASE_BASE
+    ? classifyRelease({ author, branch: pr.head.ref, sameRepo: pr.head.repo?.full_name === `${owner}/${repo}` })
+    : classify({ files, author, branch: pr.head.ref });
 
   const post = (name, ok, title, summary) => github.rest.checks.create({
     owner, repo, name, head_sha: head, status: 'completed',

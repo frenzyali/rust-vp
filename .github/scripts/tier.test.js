@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { A, B, classify, gate, approvedBy } = require('./tier.js');
+const { A, B, classify, classifyRelease, gate, approvedBy } = require('./tier.js');
 const f = (filename, patch = '') => ({ filename, patch });
 const rev = (login, state, commit_id) => ({ user: { login }, state, commit_id });
 
@@ -65,4 +65,12 @@ test('tier 1 gate: success passes, failure blocks, neutral falls back, none wait
 test('tier 3 never passes, failed guard never passes', () => {
   assert.ok(!gate({ tier: 3, guardOk: true, aiConclusion: 'success', reviews: [], author: B, head: 'h' }).ok);
   assert.ok(!gate({ tier: 0, guardOk: false, aiConclusion: null, reviews: [], author: B, head: 'h' }).ok);
+});
+test('only our own dev branch can go into production', () => {
+  const ok = { author: B, branch: 'dev', sameRepo: true };
+  assert.deepEqual(classifyRelease(ok), { tier: 2, problems: [] });
+  assert.equal(classifyRelease({ ...ok, author: A }).problems.length, 0);
+  assert.equal(classifyRelease({ ...ok, branch: 'b/x' }).problems.length, 1);
+  assert.equal(classifyRelease({ ...ok, sameRepo: false }).problems.length, 1);
+  assert.equal(classifyRelease({ ...ok, author: 'mallory' }).problems.length, 1);
 });

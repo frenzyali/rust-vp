@@ -1,0 +1,62 @@
+# Publishes a release when `dev` is merged into `production` (docs/WORKFLOW.md §11).
+#   pull request into production: only `release-check` runs (is the version new, are the notes written?)
+#   merge into production:        check, build the installer, publish the GitHub release
+# The version is the one in crates/app/Cargo.toml, the text is docs/releases/<version>.md + footer.md.
+name: release
+on:
+  pull_request:
+    branches: [production]
+  push:
+    branches: [production]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release-check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check the version and write the release text
+        id: info
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          bash .github/scripts/release-notes.sh "$latest" notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: notes.md
+          retention-days: 14
+  installer:
+    needs: release-check
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/installer.yml
+  publish:
+    needs: [release-check, installer]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only to create the release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rust-vp-installer
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-check.outputs.version }}
+        # The app's "Update now" looks for exactly this file name. gh uploads it to a draft first and
+        # publishes after that, so a release is never visible without its installer.
+        run: |
+          test -s rust-vp-setup.exe
+          gh release create "v$VERSION" rust-vp-setup.exe --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "rust-vp $VERSION" --notes-file notes.md --latest

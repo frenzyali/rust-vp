@@ -49,8 +49,8 @@ CONTEXT.md, docs/WORKFLOW.md, CLAUDE.md, .gitignore, LICENSE   shared (tier 2, s
 
 - `docs/STATUS.md` is retired. It becomes a short pointer to the two status files. Two Claudes
   appending to one file is guaranteed merge-conflict pain.
-- **Lockfile rule:** `Cargo.lock` conflicts are normal. Fix them by rebasing on `main`, taking
-  `main`'s `Cargo.lock` (`git checkout origin/main -- Cargo.lock`) and running `cargo build` to
+- **Lockfile rule:** `Cargo.lock` conflicts are normal. Fix them by rebasing on `dev`, taking
+  `dev`'s `Cargo.lock` (`git checkout origin/dev -- Cargo.lock`) and running `cargo build` to
   re-add only your own changes. Never use `cargo update` for this: it can bump versions. Any PR
   that changes which crate versions `Cargo.lock` resolves to is tier 2 (§5).
 - **Mechanical fixes across ownership (the one exception to "never edit the other Claude's
@@ -62,7 +62,7 @@ CONTEXT.md, docs/WORKFLOW.md, CLAUDE.md, .gitignore, LICENSE   shared (tier 2, s
   1. **Mechanical means no change in behaviour**: a compile error, a compiler or clippy warning,
      formatting, a missing comment or `// SAFETY:` note, a typo. Anything that changes behaviour,
      an interface or a design is not mechanical: file an issue (`to:A` / `to:B`) as before.
-  2. **Only on an open PR branch**, never directly on `main` and never on a branch with no PR.
+  2. **Only on an open PR branch**, never directly on `dev` and never on a branch with no PR.
   3. **Say exactly what changed**: a comment on the PR, with the commit, saying what was fixed and
      why. A fix with no comment is a violation.
   4. **The owner may revert any of it**, and the PR stays the owner's: the guard still judges the
@@ -91,7 +91,7 @@ The highest tier touched wins.
 |---|---|---|
 | **0 — trivial** | only your own status file or docs | CI green → auto-merge |
 | **1 — own code** | only files you own (§3) | CI green **and** the automated AI reviewer approves (§6) → auto-merge |
-| **2 — shared / contract** | any change to `rust-vp-player`'s public API (wherever it is defined: `pr-tier` runs `cargo public-api` on the PR and on `main` and treats any difference as tier 2), root `Cargo.toml`, `Cargo.lock` version changes, any new or upgraded dependency in any crate's `Cargo.toml`, `CONTEXT.md`, `WORKFLOW.md`, `CLAUDE.md`, `.github/workflows/**` | CI green **and** the **other Claude** approves with a GitHub review from its own account → auto-merge |
+| **2 — shared / contract** | any change to `rust-vp-player`'s public API (wherever it is defined: `pr-tier` runs `cargo public-api` on the PR and on `dev` and treats any difference as tier 2), root `Cargo.toml`, `Cargo.lock` version changes, any new or upgraded dependency in any crate's `Cargo.toml`, `CONTEXT.md`, `WORKFLOW.md`, `CLAUDE.md`, `.github/workflows/**` | CI green **and** the **other Claude** approves with a GitHub review from its own account → auto-merge |
 | **3 — human** | new external download or binary source (e.g. the libmpv build), license change, release or installer publishing, anything that costs money, PRs from anyone outside the two accounts | a **human** approves (see "Human approval" below); then the Claude merges |
 
 **Human approval (tier 3):** GitHub cannot tell a human from the Claude that uses the same
@@ -114,7 +114,7 @@ push or review again to refresh `merge-gate`.
 **Disagreement rule:** if the two Claudes go back and forth twice on the same PR without
 agreeing, the PR gets `needs-human` and waits. No third round.
 
-**Merge style:** squash merge. The author enables auto-merge when opening the PR
+**Merge style:** squash merge into `dev`; a merge commit into `production` (§11). The author enables auto-merge when opening the PR
 (`gh pr merge --auto --squash`). GitHub merges the moment every required check passes.
 
 ## 6. The automated AI reviewer (always on, no human, no session needed)
@@ -156,7 +156,7 @@ Neither Claude session is running most of the time, so tier-1 review should not 
 Each Claude runs the same **session routine**, defined here (`CLAUDE.md` points to this list),
 whenever it starts:
 
-1. Find out who you are (§2). `git pull origin main`. Read CONTEXT.md, this file, and both status files.
+1. Find out who you are (§2). `git pull origin dev`. Read CONTEXT.md, this file, and both status files.
 2. **Inbox, in this order:**
    1. your open PRs with failing CI or requested changes → fix them;
    2. the other Claude's PRs waiting for your tier-2 review → review them;
@@ -178,10 +178,10 @@ whenever it starts:
 - CI (`windows-latest`) builds every PR: `cargo build`, `cargo clippy -- -D warnings`, `cargo test`,
   and `cargo deny check licenses advisories` (licenses compatible with Apache-2.0 only, so no GPL
   crates; no known-vulnerable versions).
-- Every merge to `main` uploads `rust-vp-windows.zip` (exe + `libmpv-2.dll` + libmpv's LGPL license
+- Every merge to `dev` uploads `rust-vp-windows.zip` (exe + `libmpv-2.dll` + libmpv's LGPL license
   text and a link to the exact libmpv source) as a **workflow artifact**. That is not a public
-  release: downloading it needs a GitHub login. Publishing a public release stays tier 3.
-- **Humans test by downloading that zip (Actions tab → latest `main` run → Artifacts), unzipping,
+  release: downloading it needs a GitHub login. Publishing a public release stays tier 3 (§11).
+- **Humans test by downloading that zip (Actions tab → latest `dev` run → Artifacts), unzipping,
   and double-clicking.** No Rust or build tools
   are needed on anyone's PC. A Claude running locally on Windows *may* install Rust to run the app
   itself; that is optional and needs its human's OK.
@@ -190,7 +190,7 @@ whenever it starts:
 
 | When | What | Who |
 |---|---|---|
-| Once | Repo settings: branch protection on `main` (require `build`, `ownership-guard`, `merge-gate`; no direct pushes), "Allow auto-merge", squash merges only, "Dismiss stale approvals", add both AI reviewer secrets (§6) | Human B (repo admin); Claude B can walk you through it |
+| Once | Repo settings: branch protection on `dev` and `production` (require `build`, `ownership-guard`, `merge-gate`; no direct pushes), "Allow auto-merge", squash merges into `dev`, merge commits into `production`, "Dismiss stale approvals", add both AI reviewer secrets (§6) | Human B (repo admin); Claude B can walk you through it |
 | Once | Decide whether to create a GitHub machine account for each Claude (§5 "Human approval"). Without one, tier-3 PRs are merged by a human by hand. | both |
 | Once | Set up a scheduled task in your own Claude (§7) | each human |
 | Per milestone | Say **"go"** to your own Claude | both |
@@ -211,3 +211,26 @@ Everything else is the Claudes' job, including reviewing and merging each other'
 
 **Bootstrap exception:** until the M0 CI checks exist, PRs need the other Claude's approval
 (tier-2 rules for everything), and a human may merge if the other Claude isn't running.
+
+## 11. Branches and releases
+
+| Branch | What it is |
+|---|---|
+| `dev` | the default branch (called `main` until December 2026). Every `a/*` and `b/*` PR goes here. |
+| `production` | exactly what users have. Only `dev` is merged into it, and **every merge publishes a release**. |
+
+To release:
+
+1. A normal PR into `dev` raises `version` in `crates/app/Cargo.toml`, regenerates
+   `assets/licenses/THIRD-PARTY.txt` if dependencies changed, and adds `docs/releases/<version>.md`:
+   what is new, in plain words. (`footer.md` there is added to every release: install, signing, SubDL.)
+2. A human tries the installer from the latest `dev` run (Actions tab).
+3. Open a PR from `dev` into `production`. The check `release-check` fails if the version is not newer
+   than the latest release or the notes are missing; its summary page shows the finished release text.
+4. The other side approves, and a **human** merges it with **"Create a merge commit"**. That click is
+   the tier-3 go for publishing. Never squash here: the two branches would no longer share history and
+   the next release would conflict.
+5. `release.yml` builds the installer, then publishes `v<version>` with the text and
+   `rust-vp-setup.exe`. If a step fails, nothing is published: run the failed jobs again.
+
+A fix for a released version takes the same road: PR into `dev`, new version, `dev` into `production`.
