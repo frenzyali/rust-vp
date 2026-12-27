@@ -33,6 +33,9 @@ const MIN_WIDTH: i32 = 96;
 const MAX_WIDTH: i32 = 256;
 /// If libmpv has said the jump is done but never flags a new frame, draw after this long anyway.
 const FRAME_PATIENCE: Duration = Duration::from_millis(250);
+/// After this many key frames in a row that could not be used, the film is taken to have none that
+/// can be cut out.
+const MOST_MISSES: u8 = 3;
 
 /// The width of a preview for a video with this width-to-height ratio. A multiple of 16, so that
 /// each row of pixels is a multiple of 64 bytes (what libmpv draws fastest), between 96 and 256.
@@ -131,6 +134,15 @@ enum Way {
     None,
 }
 
+impl Way {
+    /// How to make the next picture after one was made in this way. A single key frame that could not
+    /// be used says little about the others, and the whole film takes over 200 MB for each picture of
+    /// some 4K films: so go back to key frames, unless too many (`misses`) have failed.
+    fn after_success(self, misses: u8) -> Self {
+        if self == Self::WholeFilm && misses < MOST_MISSES { Self::KeyFrame } else { self }
+    }
+}
+
 /// The second libmpv and what it is doing.
 pub(crate) struct Thumbnailer {
     // Field order matters: the render context must be dropped before its libmpv instance.
@@ -139,6 +151,8 @@ pub(crate) struct Thumbnailer {
     /// The file the previews are of, if any. libmpv has it open only while it makes a picture.
     file: Option<PathBuf>,
     way: Way,
+    /// How many key frames in a row could not be used.
+    misses: u8,
     /// Counts the times libmpv was told to load something; also names the newest of them.
     loads: u64,
     /// libmpv has begun with the newest load. Until then, what it reports is about an older one,
@@ -178,6 +192,7 @@ impl Thumbnailer {
             mpv,
             file: None,
             way: Way::KeyFrame,
+            misses: 0,
             loads: 0,
             load_begun: false,
             stopping: None,
@@ -252,6 +267,7 @@ impl Thumbnailer {
     fn forget(&mut self) {
         self.file = None;
         self.way = Way::KeyFrame;
+        self.misses = 0;
         self.in_flight = None;
         self.wanted = None;
         self.cache.clear();
@@ -301,6 +317,10 @@ impl Thumbnailer {
                 self.draw(seconds);
                 self.stop();
                 self.in_flight = None;
+                if self.way == Way::KeyFrame {
+                    self.misses = 0;
+                }
+                self.way = self.way.after_success(self.misses);
                 if !self.ended {
                     self.stopping = Some(Instant::now());
                 }
@@ -318,7 +338,10 @@ impl Thumbnailer {
             return;
         };
         self.way = match self.way {
-            Way::KeyFrame => Way::WholeFilm,
+            Way::KeyFrame => {
+                self.misses = self.misses.saturating_add(1);
+                Way::WholeFilm
+            }
             // This file cannot be previewed: give up on it quietly. The main player reports real
             // playback problems itself.
             Way::WholeFilm | Way::None => Way::None,
@@ -436,6 +459,14 @@ mod tests {
     }
 
     #[test]
+    fn one_key_frame_that_fails_does_not_mean_the_whole_film_from_then_on() {
+        assert!(Way::WholeFilm.after_success(1) == Way::KeyFrame);
+        assert!(Way::WholeFilm.after_success(MOST_MISSES) == Way::WholeFilm, "it has none that can be used");
+        assert!(Way::KeyFrame.after_success(0) == Way::KeyFrame);
+        assert!(Way::None.after_success(1) == Way::None);
+    }
+
+    #[test]
     fn libmpvs_pixel_bytes_become_opaque_rgba() {
         // In memory: red = 10, green = 20, blue = 30, and a garbage byte (here 99).
         let pixel = u32::from_ne_bytes([10, 20, 30, 99]);
@@ -477,6 +508,7 @@ mod tests {
                     previews.forget();
                     previews.file = Some(film.clone());
                     previews.way = way;
+                    previews.misses = MOST_MISSES;
                 }
                 let begin = Instant::now();
                 previews.request(&film, seconds, None).expect("queued");
