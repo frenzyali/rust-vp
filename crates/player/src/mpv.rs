@@ -338,6 +338,15 @@ struct Api {
     _lib: Library,
 }
 
+/// An error together with the system's own reason, which `libloading` leaves out of its text (issue
+/// 123): a missing dependency, a blocked file and a damaged one would all read the same.
+fn with_reason(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(reason) => format!("{error} ({reason})"),
+        None => error.to_string(),
+    }
+}
+
 /// Looks up one function in `lib`. `T` must be the function pointer type that matches the C
 /// signature of `name` in the libmpv headers.
 fn symbol<T: Copy>(lib: &Library, name: &str) -> Result<T, PlayerError> {
@@ -346,7 +355,8 @@ fn symbol<T: Copy>(lib: &Library, name: &str) -> Result<T, PlayerError> {
     // adds the trailing NUL to the name itself.
     let found = unsafe { lib.get::<T>(name.as_bytes()) }.map_err(|e| {
         PlayerError::Mpv(format!(
-            "{DLL_NAME} has no function {name} (is it the right version?): {e}"
+            "{DLL_NAME} has no function {name} (is it the right version?): {}",
+            with_reason(&e)
         ))
     })?;
     Ok(*found)
@@ -360,7 +370,7 @@ impl Api {
         // SAFETY: loading a DLL runs its start-up code. This is the libmpv build pinned in
         // docs/status/claude-a.md, opened by full path from the program's own folder.
         let lib = unsafe { Library::new(path) }.map_err(|e| {
-            PlayerError::Mpv(format!("could not load {}: {e}", path.display()))
+            PlayerError::Mpv(format!("could not load {}: {}", path.display(), with_reason(&e)))
         })?;
         Ok(Self {
             client_api_version: symbol(&lib, "mpv_client_api_version")?,
@@ -1380,6 +1390,25 @@ impl Drop for RenderContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dll_that_cannot_be_loaded_is_reported_with_the_systems_reason() {
+        let file = std::env::temp_dir().join(format!("rust-vp-no-library-{}.dll", std::process::id()));
+        std::fs::write(&file, "this is not a library").expect("the file is written");
+        // The same call as in `Api::load`, to know what the system says here (its words depend on
+        // the system and its language).
+        // SAFETY: the file is only text, so nothing in it is run.
+        let error = unsafe { Library::new(&file) }.expect_err("text is not a library");
+        let reason = std::error::Error::source(&error).expect("the system says why").to_string();
+        let told = Mpv::new(&file, &egui::Context::default()).err();
+        let _ = std::fs::remove_file(&file);
+
+        let Some(PlayerError::Mpv(told)) = told else {
+            panic!("expected a player error, got {told:?}");
+        };
+        assert!(told.contains("could not load"), "{told}");
+        assert!(told.ends_with(&format!("({reason})")), "{told}");
+    }
 
     #[test]
     fn a_missing_dll_is_reported_as_libmpv_missing() {
