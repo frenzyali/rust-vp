@@ -32,7 +32,8 @@ jobs:
       - name: PROOF without the loader
         shell: bash
         run: |
-          ls -l /c/Windows/System32/vulkan-1.dll || echo "this PC has no vulkan-1.dll"
+          mv /c/Windows/System32/vulkan-1.dll /c/Windows/System32/vulkan-1.away
+          ls /c/Windows/System32/vulkan-1.dll || echo "taken away"
           rustc --edition 2024 -o dist/check.exe .github/scripts/check-libmpv-loads.rs
           dist/check.exe || echo "RESULT without loader: failed"
           rm -f dist/check.*
