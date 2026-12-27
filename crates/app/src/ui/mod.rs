@@ -334,7 +334,11 @@ impl App {
         if let Ok(player) = &mut self.player {
             match player.open(path) {
                 // At the end of a file libmpv pauses (`keep-open`) and stays paused for the next one.
-                Ok(()) => player.play(),
+                Ok(()) => {
+                    player.play();
+                    // The A key may have filled the screen for the last file only.
+                    player.set_fill(self.settings.fill);
+                }
                 Err(error) => {
                     self.notice = Some(error.to_string());
                     // Nothing is being opened after all: as for a file that turns out to be unplayable.
@@ -1286,14 +1290,12 @@ impl App {
                 || (speed - self.settings.speed).abs() > 0.001
                 || (st.subtitle_scale - self.settings.subtitle_scale).abs() > 0.001
                 || st.clear_voices != self.settings.clear_voices
-                || st.fill != self.settings.fill
             {
                 self.settings.volume = st.volume;
                 self.settings.muted = st.muted;
                 self.settings.speed = speed;
                 self.settings.subtitle_scale = st.subtitle_scale;
                 self.settings.clear_voices = st.clear_voices;
-                self.settings.fill = st.fill;
                 self.persist();
             }
         }
