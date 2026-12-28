@@ -46,6 +46,13 @@ const OPTIONAL_OPTIONS: &[(&str, &str)] = &[
     // Hardware decoding. Windows' own decoder first: on an NVIDIA card `auto-safe` alone takes
     // NVIDIA's, which costs much more memory (issue 75). `auto-safe` stays as the fallback.
     ("hwdec", "d3d11va-copy,auto-safe"),
+    // When the processor has to decode, libmpv by default starts a thread per core (and more),
+    // and each thread keeps its own full-size pictures: measured on Linux (libmpv 0.37, 4 cores,
+    // software decoding, nothing drawn), a 4K film took 231 MB by default and 150 MB with two
+    // threads, a full HD film 130 and 108, with no dropped frames either way (issue 124). Two
+    // threads still decode such films in real time; more threads mostly buy memory use. This
+    // must be set before the decoder starts: changing it while a film plays frees nothing.
+    ("vd-lavc-threads", "2"),
     ("input-default-bindings", "no"), // our UI handles the keyboard, not mpv
     ("input-vo-keyboard", "no"),
     ("osc", "no"), // our UI draws the controls
@@ -1426,6 +1433,12 @@ mod tests {
         assert!(matches!(err, Some(PlayerError::Mpv(_))), "got {err:?}");
     }
 
+    #[test]
+    fn the_main_player_caps_decoder_threads_for_memory() {
+        // Each software-decoder thread keeps its own full-size pictures (issue 124), so the
+        // main instance must not leave the thread count to libmpv's per-core default.
+        assert!(OPTIONAL_OPTIONS.contains(&("vd-lavc-threads", "2")));
+    }
     #[test]
     fn the_shader_store_is_a_folder_of_our_own_or_nothing() {
         let base = std::env::temp_dir();
