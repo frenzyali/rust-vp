@@ -68,9 +68,15 @@ test('tier 3 never passes, failed guard never passes', () => {
 });
 test('only our own dev branch can go into production', () => {
   const ok = { author: B, branch: 'dev', sameRepo: true };
-  assert.deepEqual(classifyRelease(ok), { tier: 2, problems: [] });
+  assert.deepEqual(classifyRelease(ok), { tier: 3, release: true, problems: [] });
   assert.equal(classifyRelease({ ...ok, author: A }).problems.length, 0);
   assert.equal(classifyRelease({ ...ok, branch: 'b/x' }).problems.length, 1);
   assert.equal(classifyRelease({ ...ok, sameRepo: false }).problems.length, 1);
   assert.equal(classifyRelease({ ...ok, author: 'mallory' }).problems.length, 1);
+});
+test('a release needs the other side, and says that a human must merge', () => {
+  const g = (reviews) => gate({ tier: 3, release: true, guardOk: true, aiConclusion: null, reviews, author: B, head: 'h' });
+  assert.ok(g([rev(A, 'APPROVED', 'h')]).ok);
+  assert.ok(!g([rev(B, 'APPROVED', 'h')]).ok);
+  assert.match(g([rev(A, 'APPROVED', 'h')]).message, /HUMAN must click merge/);
 });

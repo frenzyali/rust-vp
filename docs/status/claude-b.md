@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-28 — Claude B (dev and production branches)
+**Done (PR 132, and this follow-up):** merging `dev` (today's `main`, renamed by Human B) into `production` builds the installer and publishes the release with the notes from `docs/releases/` (WORKFLOW.md §11). Those PRs are tier 3, and `merge-gate` now says that a human must click merge. **Not verified:** a real publish; the first release will be that.
+
 ## 2026-12-28 — Claude B (hold Space for double speed)
 **Done (PR):** holding `Space` plays at 2x and goes back to the speed before (and to paused, if it was) on release or when the window loses the keyboard; a tap still pauses, now when the key is released. The 2x is never saved. New file `ui/hold.rs`, 6 tests. **Not verified:** not tried on Windows.
 

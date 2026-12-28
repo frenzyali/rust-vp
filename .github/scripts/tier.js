@@ -52,7 +52,7 @@ function classifyRelease({ author, branch, sameRepo }) {
   if (![A, B].includes(author)) problems.push(`PR author ${author} is not one of the two Claude accounts.`);
   if (branch !== RELEASE_HEAD || !sameRepo)
     problems.push(`Only this repository's ${RELEASE_HEAD} branch can be merged into ${RELEASE_BASE}.`);
-  return { tier: 2, problems };
+  return { tier: 3, release: true, problems };
 }
 
 /** reviews: GitHub review objects; ignore COMMENTED/PENDING when finding a user's latest verdict. */
@@ -64,10 +64,15 @@ function approvedBy(reviews, login, head) {
 }
 
 /** aiConclusion: 'success' | 'failure' | 'neutral' | null (no ai-review check on this commit yet) */
-function gate({ tier, guardOk, aiConclusion, reviews, author, head }) {
+function gate({ tier, release = false, guardOk, aiConclusion, reviews, author, head }) {
   if (!guardOk) return { ok: false, message: 'ownership-guard did not pass.' };
   const otherClaude = author === A ? B : A;
   const approved = approvedBy(reviews, otherClaude, head);
+  // Merging this publishes a release, so the message must not read as a go for a Claude.
+  const human = 'A HUMAN must click merge: that publishes a release.';
+  if (release)
+    return approved ? { ok: true, message: `tier 3 (release): approved by ${otherClaude}. ${human}` }
+      : { ok: false, message: `tier 3 (release) needs an APPROVED review from ${otherClaude} on the current commit (${head.slice(0, 7)}). ${human}` };
   switch (tier) {
     case 0: return { ok: true, message: 'tier 0: nothing more required.' };
     case 3: return { ok: false, message: 'tier 3: a human must review and merge this by hand.' };
