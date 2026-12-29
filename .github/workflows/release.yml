@@ -1,6 +1,6 @@
 # Publishes a release when `dev` is merged into `production` (docs/WORKFLOW.md §11).
 #   pull request into production: only `release-check` runs (is the version new, are the notes written?)
-#   merge into production:        check, build the installer, publish the GitHub release
+#   merge into production:        check, build the installer and portable zip, publish the GitHub release
 # The version is the one in crates/app/Cargo.toml, the text is docs/releases/<version>.md + footer.md.
 name: release
 on:
@@ -49,14 +49,18 @@ jobs:
           name: rust-vp-installer
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: rust-vp-portable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
           name: release-notes
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release-check.outputs.version }}
         # The app's "Update now" looks for exactly this file name. gh uploads it to a draft first and
-        # publishes after that, so a release is never visible without its installer.
+        # publishes after that, so a release is never visible without its downloads.
         run: |
           test -s rust-vp-setup.exe
-          gh release create "v$VERSION" rust-vp-setup.exe --repo "$GITHUB_REPOSITORY" \
+          test -s rust-vp-portable.zip
+          gh release create "v$VERSION" rust-vp-setup.exe rust-vp-portable.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "rust-vp $VERSION" --notes-file notes.md --latest

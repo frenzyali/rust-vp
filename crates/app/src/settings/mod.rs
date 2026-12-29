@@ -1,6 +1,7 @@
 //! Settings that survive a restart: volume, mute, playback speed, subtitle size, shuffle/repeat,
 //! recent files and where each file was left off (resume, with its subtitle shift). Stored as
 //! JSON in `%APPDATA%\rust-vp\settings.json` (on other systems `$XDG_CONFIG_HOME` or `~/.config`).
+//! A portable copy (see [`portable_dir`]) keeps it in `data\settings.json` beside the program.
 //!
 //! Reading never fails the app: a missing or damaged file just gives the defaults. Writing runs
 //! on its own thread ([`Saver`]), so the window never waits for the disk.
@@ -331,8 +332,25 @@ impl Settings {
     }
 }
 
-/// The settings file: `<config dir>/rust-vp/settings.json`.
+/// The file beside the program that marks a portable copy (the zip download has it, the installer not).
+const PORTABLE_MARKER: &str = "portable.txt";
+
+/// The program's own folder, if this is a portable copy.
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.parent().filter(|dir| is_portable(dir)).map(Path::to_path_buf)
+}
+
+fn is_portable(dir: &Path) -> bool {
+    dir.join(PORTABLE_MARKER).is_file()
+}
+
+/// The settings file: `<config dir>/rust-vp/settings.json`, or `data/settings.json` in the folder of
+/// a portable copy. Everything else the app keeps lies beside it.
 pub fn config_file() -> Option<PathBuf> {
+    if let Some(dir) = portable_dir() {
+        return Some(dir.join("data").join("settings.json"));
+    }
     // An empty or relative value (a broken environment) would put the file somewhere random.
     let usable = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let base = usable("APPDATA")
@@ -470,6 +488,17 @@ mod tests {
         let file = dir.join("settings.json");
         std::fs::write(&file, text).expect("write the settings file");
         file
+    }
+
+    #[test]
+    fn only_the_marker_file_makes_a_copy_portable() {
+        let dir = temp_dir("portable");
+        std::fs::create_dir_all(dir.join(PORTABLE_MARKER)).expect("a folder");
+        assert!(!is_portable(&dir), "a folder is not the marker");
+        std::fs::remove_dir(dir.join(PORTABLE_MARKER)).expect("removed");
+        std::fs::write(dir.join(PORTABLE_MARKER), "").expect("written");
+        assert!(is_portable(&dir));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

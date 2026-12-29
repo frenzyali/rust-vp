@@ -1,0 +1,10 @@
+rust-vp, portable version
+
+Unpack the whole zip into a folder you can write to (your Desktop or a USB stick,
+not "Program Files"), then start rust-vp.exe. Nothing is installed.
+
+Your settings and themes are kept in the "data" folder here. This file is what
+tells rust-vp to do that, so leave it in place.
+
+To update: download the new zip and unpack it over this folder. "data" stays.
+To remove: delete the folder.

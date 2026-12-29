@@ -1,9 +1,9 @@
-# Builds the Windows installer (installer/rust-vp.iss, made with Inno Setup) and uploads it as a
-# workflow artifact (a download that needs a GitHub login; publishing a public release is tier 3).
+# Builds the Windows installer (installer/rust-vp.iss, made with Inno Setup) and the portable zip,
+# and uploads each as a workflow artifact (a download that needs a GitHub login; publishing a public release is tier 3).
 name: installer
 on:
   pull_request:
-    paths: ['installer/**', 'assets/icon/**', '.github/workflows/installer.yml', '.github/scripts/*vulkan*', '.github/scripts/check-libmpv-loads.rs']
+    paths: ['installer/**', 'assets/portable.txt', 'assets/icon/**', '.github/workflows/installer.yml', '.github/scripts/*vulkan*', '.github/scripts/check-libmpv-loads.rs']
   push:
     branches: [main, dev]
   workflow_call: # release.yml builds the released installer with these same steps
@@ -39,6 +39,27 @@ jobs:
           rustc --edition 2024 -o dist/check.exe .github/scripts/check-libmpv-loads.rs
           dist/check.exe
           rm -f dist/check.*
+      # The same files as the installer packs (rust-vp.iss), plus the marker that keeps settings beside them.
+      - name: Build the portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory portable/licenses, installer-out -Force | Out-Null
+          Copy-Item dist/rust-vp.exe, dist/libmpv-2.dll, dist/vulkan-1.dll, assets/portable.txt portable
+          Copy-Item assets/licenses/*.txt portable/licenses
+          Copy-Item LICENSE portable/licenses/LICENSE-rust-vp.txt
+          Compress-Archive -Path portable/* -DestinationPath installer-out/rust-vp-portable.zip
+      - name: Try the portable copy (unpack, start, settings must land beside it)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP portable-test
+          Expand-Archive installer-out/rust-vp-portable.zip $dir
+          $app = Start-Process (Join-Path $dir rust-vp.exe) -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { throw "The portable copy stopped by itself" }
+          if (-not (Test-Path (Join-Path $dir data/instance.json))) { throw "Nothing was written beside the program" }
+          if (Test-Path (Join-Path $env:APPDATA rust-vp)) { throw "The portable copy wrote to AppData" }
+          Stop-Process -Id $app.Id
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup -y --no-progress
@@ -75,4 +96,9 @@ jobs:
         with:
           name: rust-vp-installer
           path: installer-out/rust-vp-setup.exe
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-vp-portable
+          path: installer-out/rust-vp-portable.zip
           retention-days: 14
