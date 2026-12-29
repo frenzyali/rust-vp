@@ -13,6 +13,8 @@
 //! [`Player::subtitle_tracks`], [`Player::select_audio`], [`Player::select_subtitle`],
 //! [`Player::add_subtitle_file`]) and [`Player::hardware_decoder`].
 //!
+//! **RTX upscaling** (Windows, NVIDIA cards): [`Player::set_rtx_upscaling`], [`Player::rtx_status`].
+//!
 //! Conventions:
 //! - Nothing here waits for libmpv. Commands are queued; what happened comes back through
 //!   [`Player::poll_events`] and the cached values of [`Player::state`].
@@ -29,9 +31,12 @@ mod embed;
 mod hevc;
 mod keyframe;
 mod mpv;
+mod rtx;
 mod thumbs;
 #[cfg(not(windows))]
 mod video;
+
+pub use rtx::RtxStatus;
 
 use std::ffi::c_int;
 use std::fmt;
@@ -102,6 +107,9 @@ const SUBTITLE_REQUEST: u64 = 2;
 /// The request id of the command that switches the clear-voices filter on.
 const VOICES_REQUEST: u64 = 3;
 
+/// The request id of the command that puts the filter for RTX upscaling in place.
+const RTX_REQUEST: u64 = 4;
+
 /// Request ids from here on belong to saved pictures, one id for each.
 const FIRST_PICTURE_REQUEST: u64 = 1000;
 
@@ -161,7 +169,7 @@ pub struct PlaybackState {
     pub muted: bool,
     /// Playback speed, `0.25..=4.0`.
     pub speed: f64,
-    /// Width and height of the video picture, once known.
+    /// Width and height of the video picture, once known. RTX upscaling does not change it.
     pub video_size: Option<(u32, u32)>,
     /// Subtitle shift in seconds (positive = later), `-60.0..=60.0`; `0.0` by default.
     pub subtitle_delay: f64,
@@ -180,6 +188,8 @@ pub struct PlaybackState {
     pub aspect: Option<f64>,
     /// The section being repeated, as start and end in seconds.
     pub loop_range: Option<(f64, f64)>,
+    /// Whether RTX upscaling is wanted; [`Player::rtx_status`] says whether it is happening.
+    pub rtx_upscaling: bool,
 }
 
 impl Default for PlaybackState {
@@ -201,6 +211,7 @@ impl Default for PlaybackState {
             zoom: 1.0,
             aspect: None,
             loop_range: None,
+            rtx_upscaling: false,
         }
     }
 }
@@ -293,8 +304,8 @@ fn friendly_subtitle_error(code: c_int, file: Option<&str>) -> String {
 /// What the player knows, kept up to date from libmpv's property-change events.
 struct Cache {
     state: PlaybackState,
-    display_width: i64,
-    display_height: i64,
+    /// Decides about RTX upscaling; follows the sizes of the video and the window.
+    upscaler: rtx::Upscaler,
     /// Whether the end of the current file has already been reported.
     eof_reported: bool,
     /// While set and in the future, position reports from libmpv are ignored: a seek was just
@@ -314,8 +325,7 @@ impl Cache {
     fn new() -> Self {
         Self {
             state: PlaybackState::default(),
-            display_width: 0,
-            display_height: 0,
+            upscaler: rtx::Upscaler::default(),
             eof_reported: false,
             seek_hold_until: None,
             tracks: Vec::new(),
@@ -403,10 +413,12 @@ impl Cache {
             ("chapter-list", _) => self.chapters.clear(),
             ("path", Value::Text(path)) => self.state.file = Some(PathBuf::from(path)),
             ("path", _) => self.state.file = None,
-            ("dwidth", Value::Int(v)) => self.set_display_size(Some(v), None),
-            ("dwidth", _) => self.set_display_size(Some(0), None),
-            ("dheight", Value::Int(v)) => self.set_display_size(None, Some(v)),
-            ("dheight", _) => self.set_display_size(None, Some(0)),
+            ("video-params", Value::Video(video)) => self.set_video(Some(video)),
+            ("video-params", _) => self.set_video(None),
+            ("video-out-params/w", Value::Int(width)) => self.upscaler.set_output_width(width),
+            ("video-out-params/w", _) => self.upscaler.set_output_width(0),
+            ("osd-dimensions", Value::Shown(width, height)) => self.upscaler.set_shown(Some((width, height))),
+            ("osd-dimensions", _) => self.upscaler.set_shown(None),
             ("track-list", Value::Tracks(tracks)) => {
                 if tracks != self.tracks {
                     self.tracks = tracks;
@@ -435,17 +447,15 @@ impl Cache {
         }
     }
 
-    fn set_display_size(&mut self, width: Option<i64>, height: Option<i64>) {
-        if let Some(width) = width {
-            self.display_width = width;
-        }
-        if let Some(height) = height {
-            self.display_height = height;
-        }
-        let size = u32::try_from(self.display_width)
-            .ok()
-            .zip(u32::try_from(self.display_height).ok());
-        self.state.video_size = size.filter(|&(w, h)| w > 0 && h > 0);
+    fn set_video(&mut self, video: Option<rtx::VideoParams>) {
+        self.state.video_size = video
+            .as_ref()
+            .and_then(|video| {
+                let width = u32::try_from(video.display_width).ok()?;
+                Some((width, u32::try_from(video.display_height).ok()?))
+            })
+            .filter(|&(width, height)| width > 0 && height > 0);
+        self.upscaler.set_video(video);
     }
 
     /// Reports the end of the file once, however many ways libmpv has of telling us.
@@ -464,8 +474,6 @@ impl Cache {
         self.state.video_size = None;
         self.state.loop_range = None;
         self.chapters.clear();
-        self.display_width = 0;
-        self.display_height = 0;
         self.seek_hold_until = None;
     }
 }
@@ -512,6 +520,12 @@ pub struct Player {
     next_picture: u64,
     /// The last picture written, until the UI has taken note of it.
     saved_picture: Option<PathBuf>,
+    /// Where the answer of a running check for RTX arrives (see [`rtx::check`]).
+    #[cfg(windows)]
+    rtx_answer: Option<std::sync::mpsc::Receiver<rtx::Finding>>,
+    /// The program was in front in the last frame.
+    #[cfg(windows)]
+    in_front: bool,
     // Raw pointers are neither `Send` nor `Sync`, which pins the player to the UI thread.
     _ui_thread_only: PhantomData<*const ()>,
 }
@@ -624,6 +638,10 @@ impl Player {
             saving: Vec::new(),
             next_picture: FIRST_PICTURE_REQUEST,
             saved_picture: None,
+            #[cfg(windows)]
+            rtx_answer: None,
+            #[cfg(windows)]
+            in_front: true,
             _ui_thread_only: PhantomData,
         }
     }
@@ -653,11 +671,90 @@ impl Player {
         }
     }
 
+    /// Uses the graphics card's RTX Video Super Resolution (NVIDIA) while the video is shown larger
+    /// than it is (`true`), or never (`false`, as at the start). It stays as set until changed.
+    ///
+    /// This is a wish: a PC without it plays on as usual and no [`PlayerEvent`] follows.
+    /// [`Player::rtx_status`] says what is happening. Only Windows has it. While it is active,
+    /// [`Player::save_picture`] saves the enlarged picture.
+    pub fn set_rtx_upscaling(&mut self, on: bool) {
+        self.cache.state.rtx_upscaling = on;
+        self.cache.upscaler.set_wanted(on && cfg!(windows));
+        self.follow_upscaler();
+    }
+
+    /// Whether RTX upscaling is happening, or why not. Cheap: read it on every frame.
+    pub fn rtx_status(&self) -> RtxStatus {
+        self.cache.upscaler.status()
+    }
+
+    /// Does what the upscaler decides, and comes back when it has to be asked again.
+    fn follow_upscaler(&mut self) {
+        let now = Instant::now();
+        #[cfg(windows)]
+        if let Some(answer) = &self.rtx_answer {
+            use std::sync::mpsc::TryRecvError;
+            let finding = match answer.try_recv() {
+                Ok(finding) => Some(finding),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(rtx::Finding::Failed),
+            };
+            if let Some(finding) = finding {
+                self.rtx_answer = None;
+                self.cache.upscaler.found(finding);
+            }
+        }
+        while let Some(step) = self.cache.upscaler.step(now) {
+            match step {
+                rtx::Step::Check => self.start_rtx_check(),
+                rtx::Step::Apply(factor) => {
+                    let filter = rtx::filter(factor);
+                    self.send(|mpv| mpv.command_async(RTX_REQUEST, &["vf", "add", filter.as_str()]));
+                }
+                rtx::Step::Remove => self.remove_rtx_filter(),
+            }
+        }
+        if let (Some(ctx), Some(wait)) = (&self.egui_ctx, self.cache.upscaler.wait(now)) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    fn remove_rtx_filter(&mut self) {
+        self.send(|mpv| mpv.command_async(0, &["vf", "remove", rtx::FILTER_LABEL]));
+    }
+
+    /// Asks the graphics card on a thread of its own, because that takes a moment.
+    #[cfg(windows)]
+    fn start_rtx_check(&mut self) {
+        let (tell, answer) = std::sync::mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        let started = std::thread::Builder::new().name("rtx-check".to_owned()).spawn(move || {
+            // Nobody listens any more if the player is gone.
+            let _ = tell.send(rtx::check());
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        match started {
+            Ok(_) => self.rtx_answer = Some(answer),
+            Err(_) => self.cache.upscaler.found(rtx::Finding::Failed),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn start_rtx_check(&mut self) {
+        self.cache.upscaler.found(rtx::Finding::Failed);
+    }
+
     /// Opens a file and starts playing it. Returns as soon as the request is queued; the outcome
     /// arrives as [`PlayerEvent::FileLoaded`] or [`PlayerEvent::Error`].
     pub fn open(&mut self, path: &Path) -> Result<(), PlayerError> {
         #[cfg(windows)]
         self.start_engine()?;
+        // Before the new file is loaded, because its factor would be wrong for that one.
+        if self.cache.upscaler.new_file() {
+            self.remove_rtx_filter();
+        }
         let Some(mpv) = &self.mpv else {
             return Err(PlayerError::OpenFailed(format!(
                 "no player engine is running: {}",
@@ -885,6 +982,7 @@ impl Player {
 
     /// Saves the current frame, in the video's own size and with the subtitles shown, as a `.png` or
     /// `.jpg` file (the ending of `path` decides). **A file that is already there is replaced.**
+    /// While RTX upscaling is active the picture is saved enlarged, as it is shown.
     /// Returns as soon as the request is queued: [`Player::take_saved_picture`] says when the file
     /// is written, and a failure arrives as a [`PlayerEvent::Error`].
     pub fn save_picture(&mut self, path: &Path) -> Result<(), PlayerError> {
@@ -1076,6 +1174,7 @@ impl Player {
                     self.cache.eof_reported = false;
                     self.cache.seek_hold_until = None;
                     self.judge_since = Some(Instant::now());
+                    self.cache.upscaler.file_loaded();
                     out.push(PlayerEvent::FileLoaded);
                 }
                 // The seek is done: from now on libmpv's positions are the truth again.
@@ -1110,6 +1209,8 @@ impl Player {
                                     "Clear voices could not be switched on. (error {error})"
                                 )));
                             }
+                            // Playback goes on as usual, and the status says so.
+                            RTX_REQUEST => self.cache.upscaler.refused(),
                             _ => {}
                         }
                     }
@@ -1128,6 +1229,7 @@ impl Player {
                 self.draw_lightly();
             }
         }
+        self.follow_upscaler();
         if let Some(thumbnailer) = &mut self.thumbs {
             thumbnailer.poll();
             // The preview instance must not keep a file open that is no longer the one playing
@@ -1156,6 +1258,16 @@ impl Player {
         if let Some(child) = &mut self.child {
             let playing = self.cache.state.file.is_some();
             child.place(ui.ctx(), rect, playing);
+        }
+        #[cfg(windows)]
+        {
+            // Back from another program: that may have been the NVIDIA app.
+            let in_front = ui.input(|input| input.focused);
+            if in_front && !self.in_front {
+                self.cache.upscaler.may_have_changed();
+                ui.ctx().request_repaint();
+            }
+            self.in_front = in_front;
         }
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
@@ -1242,14 +1354,26 @@ mod tests {
         assert!(out.is_empty(), "these are settings, not events");
     }
 
+    /// What libmpv says about a normal video of this size.
+    fn video(width: i64, height: i64) -> Value {
+        Value::Video(rtx::VideoParams {
+            width,
+            height,
+            display_width: width,
+            display_height: height,
+            format: "nv12".to_owned(),
+            gamma: "bt.1886".to_owned(),
+            ..rtx::VideoParams::default()
+        })
+    }
+
     #[test]
     fn only_large_pictures_that_the_processor_decodes_are_drawn_lightly() {
         let judged = |decoder: Value, width, height| {
             let mut cache = Cache::new();
             let mut out = Vec::new();
             cache.apply_property("hwdec-current", decoder, &mut out);
-            cache.apply_property("dwidth", Value::Int(width), &mut out);
-            cache.apply_property("dheight", Value::Int(height), &mut out);
+            cache.apply_property("video-params", video(width, height), &mut out);
             cache.wants_light_drawing()
         };
         let text = |name: &str| Value::Text(name.to_owned());
@@ -1272,8 +1396,7 @@ mod tests {
         p.poll_events();
         assert!(p.judge_since.is_some(), "a slow PC has not shown the first picture yet");
 
-        p.cache.apply_property("dwidth", Value::Int(3840), &mut out);
-        p.cache.apply_property("dheight", Value::Int(2160), &mut out);
+        p.cache.apply_property("video-params", video(3840, 2160), &mut out);
         p.poll_events();
         assert!(p.judge_since.is_none(), "judged, and only once");
     }
@@ -1597,12 +1720,37 @@ mod tests {
     fn video_size_needs_both_sides() {
         let mut cache = Cache::new();
         let mut out = Vec::new();
-        cache.apply_property("dwidth", Value::Int(1920), &mut out);
+        cache.apply_property("video-params", video(1920, 0), &mut out);
         assert_eq!(cache.state.video_size, None);
-        cache.apply_property("dheight", Value::Int(1080), &mut out);
+        cache.apply_property("video-params", video(1920, 1080), &mut out);
         assert_eq!(cache.state.video_size, Some((1920, 1080)));
-        cache.apply_property("dheight", Value::None, &mut out);
+        cache.apply_property("video-params", Value::None, &mut out);
         assert_eq!(cache.state.video_size, None);
+    }
+
+    #[test]
+    fn rtx_upscaling_is_a_wish_that_outlives_the_file() {
+        let mut p = Player::with_defaults();
+        assert_eq!((p.state().rtx_upscaling, p.rtx_status()), (false, RtxStatus::Off));
+        p.set_rtx_upscaling(true);
+        assert!(p.state().rtx_upscaling, "shown at once");
+        let idle = if cfg!(windows) { RtxStatus::NotNeeded } else { RtxStatus::Off };
+        assert_eq!(p.rtx_status(), idle, "nothing is open");
+        p.stop();
+        assert!(p.state().rtx_upscaling);
+        p.set_rtx_upscaling(false);
+        assert_eq!((p.state().rtx_upscaling, p.rtx_status()), (false, RtxStatus::Off));
+        assert!(p.poll_events().is_empty(), "never an error message");
+    }
+
+    #[test]
+    fn enlarged_frames_do_not_change_the_size_of_the_video() {
+        let mut cache = Cache::new();
+        let mut out = Vec::new();
+        cache.apply_property("video-params", video(1280, 720), &mut out);
+        cache.apply_property("video-out-params/w", Value::Int(1920), &mut out);
+        assert_eq!(cache.state.video_size, Some((1280, 720)));
+        assert!(out.is_empty());
     }
 
     #[test]
