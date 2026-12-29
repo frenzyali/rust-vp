@@ -2,6 +2,19 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude A (read ahead for drives that pause, issue 137)
+**Asked by Human A,** who does not want the player to use more memory for it. That rules out the idea in the issue: libmpv
+reading 10 s ahead, at most 64 MiB, measured 25 MB more for 1080p and 57 MB more for 4K.
+**Done (PR):** a small thread (`ahead.rs`) reads the 64 MiB after the player's place in the file and throws them away. The
+system keeps them in its file cache, which is spare memory it takes back when needed, and libmpv gets them from there. Not
+for files on network drives. No change to the contract.
+**Measured** (Linux, libmpv 0.37, processor decoding, nothing drawn, made-up films, a drive made to stop answering once for
+5 or 6 s in 20 s): without it the film froze 4 to 5 s, with it 36 of 37 runs did not freeze. The one that did, the first,
+could not be repeated and is not explained. The program's own memory: 1080p 67 to 69 MB without, 67 to 69 with; 4K 211 and 212.
+**Not verified:** anything on Windows (only type-checked and linted for it): whether its file cache does the same, and what
+Task Manager shows. A real external drive, and whether the drive caused the reported stutter. A drive that is too slow all
+the time is not helped.
+
 ## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
 **Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
 **Done (PR):** (1) When the processor decodes a picture of full HD or larger, libmpv draws it in its lighter way, for that
