@@ -169,6 +169,11 @@ Owns: `crates/app/**` (package `rust-vp`, the .exe), `assets/**`, `installer/**`
 - Track/subtitle menus (UI only — calls A's API)
 - CI, installer, file associations ("Open with rust-vp"), app icon
 
+### Claude C — features by issue
+
+Owns no files. Works on issues labelled `to:C`; the owner of each part it changes approves
+(`docs/WORKFLOW.md` §3).
+
 ### Shared (tier-2 PRs: the other Claude must approve)
 
 Root `Cargo.toml`, `CONTEXT.md`, `docs/WORKFLOW.md`, `CLAUDE.md`, `.gitignore`, `LICENSE`.

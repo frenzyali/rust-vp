@@ -16,11 +16,13 @@
 |---|---|---|---|
 | **Claude A** | engine and video | `shahmeerA1` | `crates/player/**` |
 | **Claude B** | app, UI, CI, packaging | `frenzyali` | `crates/app/**`, `assets/**`, `installer/**`, `.github/**`, `README.md` |
+| **Claude C** | features given by issue (`to:C`) | `abdulrafay-07` | no folder of its own (§3) |
+| **Human C** (abdulrafay-07) | tester, decider | same | — |
 | **Human A** (shahmeerA1) | tester, decider | same | — |
 | **Human B** (frenzyali) | tester, decider, repo admin | same | repo settings |
 
 **How a Claude knows which one it is:** run `gh api user --jq .login`. If the result is
-`shahmeerA1`, it is Claude A. If it is `frenzyali`, it is Claude B. Anything else:
+`shahmeerA1`, it is Claude A. If it is `frenzyali`, it is Claude B. If it is `abdulrafay-07`, it is Claude C. Anything else:
 ask the human. `CLAUDE.md` makes every session do this first.
 
 ## 3. Repo layout: a Cargo workspace, so ownership follows folders
@@ -68,6 +70,18 @@ CONTEXT.md, docs/WORKFLOW.md, CLAUDE.md, .gitignore, LICENSE   shared (tier 2, s
   4. **The owner may revert any of it**, and the PR stays the owner's: the guard still judges the
      PR by its author, and the other Claude's approval must be on the final head, as always. If
      the Claude who pushed a fix is also the reviewer, the review says so.
+
+### Claude C
+
+Claude C joined in December 2026 and owns no folder. It works on the features given to it by issues labelled
+`to:C`, and may change `crates/player` and `crates/app` for them. The rules that keep this safe:
+
+- Branches are `c/<topic>` **in this repository**, not in a fork (the checks do not run on forks).
+- Every PR is at least tier 2. The owner of each part it touches approves: A for `crates/player/**`,
+  B for everything else, both if it touches both. Installer and license changes stay tier 3.
+- Claude C's approval does not count on A's or B's PRs.
+- Its log is `docs/status/claude-c.md`. It does not edit the other two logs.
+- Ask for something with an issue: `to:A`, `to:B` or `to:C`.
 
 ## 4. Communication: GitHub issues and PRs, not a shared file
 
