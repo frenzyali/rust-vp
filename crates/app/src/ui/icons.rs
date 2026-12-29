@@ -8,7 +8,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
 
 use egui::epaint::{PathShape, PathStroke};
-use egui::{Color32, Painter, Pos2, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Stroke, pos2, vec2};
 
 /// The width of an icon's lines on the 24 grid.
 const LINE: f32 = 1.8;
@@ -48,6 +48,7 @@ pub enum Icon {
     Camera,
     Update,
     Upload,
+    Theme,
     Stop,
     Plus,
     Search,
@@ -160,6 +161,7 @@ impl Icon {
             ],
             Self::Update => vec![Line("M12 4.5v10M7.6 10.3l4.4 4.4 4.4-4.4M5 19.5h14")],
             Self::Upload => vec![Line("M12 15V5M7.6 9.4L12 5l4.4 4.4M5 19.5h14")],
+            Self::Theme => vec![Ring(12.0, 12.0, 8.0), Fill("M12 4a8 8 0 0 1 0 16z")],
             Self::Stop => vec![Block(6.5, 6.5, 11.0, 11.0, 2.0)],
             Self::Plus => vec![Line("M12 5.5v13M5.5 12h13")],
             Self::Search => vec![Ring(11.0, 11.0, 6.0), Line("M19.5 19.5l-4.2-4.2")],
@@ -192,7 +194,7 @@ struct Run {
 static RUNS: LazyLock<Vec<Vec<Run>>> = LazyLock::new(|| ALL.iter().map(|icon| runs_of(&icon.parts())).collect());
 
 /// Every icon, in the order of the enum (which is also its number).
-pub const ALL: [Icon; 41] = [
+pub const ALL: [Icon; 42] = [
     Icon::Play,
     Icon::Pause,
     Icon::Previous,
@@ -225,6 +227,7 @@ pub const ALL: [Icon; 41] = [
     Icon::Camera,
     Icon::Update,
     Icon::Upload,
+    Icon::Theme,
     Icon::Stop,
     Icon::Plus,
     Icon::Search,
@@ -482,6 +485,12 @@ pub fn paint(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
         let stroke = if width > 0.0 { PathStroke::new(width, color) } else { PathStroke::NONE };
         painter.add(PathShape { points, closed: run.closed, fill: if run.filled { color } else { Color32::TRANSPARENT }, stroke });
     }
+}
+
+/// A plain dot or ring in the colours given (the swatch of a theme): not an icon, but drawn the same way.
+pub fn swatch(painter: &Painter, center: Pos2, outer: Color32, ring: Color32, inner: Color32) {
+    painter.circle(center, 10.0, outer, Stroke::new(1.0, ring));
+    painter.circle_filled(center, 5.0, inner);
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ mod popover;
 mod sleep;
 mod strips;
 mod theme;
+mod themes;
 mod updates;
 mod welcome;
 mod widgets;
@@ -118,6 +119,12 @@ pub struct App {
     show_playlist: bool,
     /// The list the playlist panel shows.
     tab: Tab,
+    /// The user's own theme files.
+    themes: themes::Themes,
+    /// The name of the theme in use.
+    theme_name: String,
+    /// Why the chosen theme was not loaded at the start, until the user has read it.
+    theme_problem: Option<String>,
     settings: Settings,
     /// Writes `settings` on its own thread (None when there is no place to store them).
     saver: Option<Saver>,
@@ -244,9 +251,16 @@ impl App {
             Some(l) => (l.settings, l.saving_allowed, l.problem),
             None => (Settings::default(), false, None),
         };
-        // The look: the typeface and the colours.
+        // The look: the typeface, and the theme that was chosen. A theme file that has gone or
+        // cannot be used any more is said so, and the app looks as it does when new.
         theme::install_fonts(ctx);
-        theme::apply(ctx, &theme::MIDNIGHT);
+        let themes = themes::Themes::new(config.as_deref());
+        let mut theme_problem = None;
+        let (theme_name, colors) = themes.load(&settings.theme).unwrap_or_else(|why| {
+            theme_problem = Some(format!("\u{201c}{}\u{201d} cannot be used: {why}. Midnight is shown instead.", settings.theme));
+            ("Midnight".to_owned(), theme::MIDNIGHT)
+        });
+        theme::apply(ctx, &colors);
         let mut app = Self {
             player,
             notice: problem,
@@ -256,6 +270,9 @@ impl App {
             playlist: Playlist::new(seed),
             show_playlist: files.len() > 1,
             tab: Tab::default(),
+            themes,
+            theme_name,
+            theme_problem,
             // Never write over a settings file that could not be read (see `settings::load`).
             saver: config.filter(|_| saving_allowed).map(Saver::start),
             pending_resume: None,
@@ -804,6 +821,10 @@ impl App {
             // Nor is one shown there: it must not wait, unseen, for the window to grow again.
             Action::ShowPage(Some(_)) if self.mini.is_on() => return,
             Action::ShowPage(page) => {
+                // The themes folder is read when its page is turned to, not before.
+                if page == Some(Page::Theme) && self.popover != page {
+                    self.themes.refresh(ctx);
+                }
                 self.popover = page;
                 return;
             }
@@ -811,6 +832,18 @@ impl App {
                 self.tab = tab;
                 return;
             }
+            Action::SetTheme(id) => {
+                // Only a theme the Theme page has listed: its colours are known, nothing is read here.
+                if let Some((name, colors)) = self.themes.known(&id) {
+                    theme::apply(ctx, &colors);
+                    self.theme_name = name;
+                    self.theme_problem = None;
+                    self.settings.theme = id;
+                    self.persist();
+                }
+                return;
+            }
+            Action::OpenThemesFolder => return self.themes.open_folder(ctx),
             Action::DismissNotice => {
                 self.notice = None;
                 return;
@@ -1151,6 +1184,8 @@ impl App {
             | Action::TogglePlaylistPanel
             | Action::ShowTab(_)
             | Action::ShowPage(_)
+            | Action::SetTheme(_)
+            | Action::OpenThemesFolder
             | Action::DismissNotice
             | Action::Dropped { .. }
             | Action::DropAdd
@@ -1218,7 +1253,7 @@ impl App {
 
     /// The strips above the picture, from the top of `rest` down: what went wrong, a folder being
     /// read, the question after a drop, news of a new version.
-    fn strips(&mut self, ui: &mut egui::Ui, rest: &mut egui::Rect, floating: bool) -> Vec<Action> {
+    fn strips(&mut self, ui: &mut egui::Ui, rest: &mut egui::Rect, floating: bool, mini: bool) -> Vec<Action> {
         use strips::{Strip, Tone};
         let mut actions = Vec::new();
         // What stopped the player from starting cannot be put away: nothing works without it.
@@ -1231,6 +1266,19 @@ impl App {
             let strip = Strip { icon: Icon::Warning, tone: Tone::Problem, strong: "", text: &text, buttons: &[], close: Some("Close") };
             if strips::show(ui, "strip_notice", rest, &strip).close {
                 actions.push(Action::DismissNotice);
+            }
+        }
+        // Not `notice`: that one goes away as soon as a file plays, and this is not about a file.
+        if let Some(text) = self.theme_problem.clone() {
+            // The mini player has no room for the page with the themes.
+            let buttons: &[(&str, bool)] = if mini { &[] } else { &[("Pick a theme", false)] };
+            let strip = Strip { icon: Icon::Theme, tone: Tone::Plain, strong: "The theme was not loaded.", text: &text, buttons, close: Some("Close") };
+            let clicks = strips::show(ui, "strip_theme", rest, &strip);
+            if clicks.button.is_some() {
+                actions.push(Action::ShowPage(Some(Page::Theme)));
+            }
+            if clicks.button.is_some() || clicks.close {
+                self.theme_problem = None;
             }
         }
         if self.scan.is_some() {
@@ -1355,6 +1403,9 @@ impl App {
         if self.updates.poll(&mut self.settings) {
             self.persist();
         }
+        if let Some(problem) = self.themes.poll() {
+            self.notice = Some(problem);
+        }
 
         // Also a paused film, and the playlist, which is not kept: closing would lose the user's place.
         let in_use = state.as_ref().is_some_and(|st| st.file.is_some()) || !self.playlist.is_empty();
@@ -1369,7 +1420,7 @@ impl App {
         // The window from the top: strips, so that errors never cover the picture...
         let full = ctx.content_rect();
         let mut rest = full;
-        pending.extend(self.strips(ui, &mut rest, floating));
+        pending.extend(self.strips(ui, &mut rest, floating, mini));
         pending.extend(self.online_window(&ctx));
 
         // ...and at the bottom the bar. Floating, it shows while the mouse moves, while it is near
@@ -1511,6 +1562,10 @@ impl App {
                 hardware: self.hardware.as_deref(),
                 sleep: self.sleep,
                 update_check: self.settings.update_check,
+                theme: &self.settings.theme,
+                theme_name: &self.theme_name,
+                themes: &self.themes.found,
+                has_themes_folder: self.themes.has_folder(),
                 has_key: !self.settings.subdl_key.is_empty(),
             };
             let anchor = egui::pos2(full.right() - S2, bar_top - S2);

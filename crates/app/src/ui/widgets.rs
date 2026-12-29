@@ -441,6 +441,7 @@ pub struct Row<'a> {
     label: &'a str,
     plain: bool,
     lead: Option<Icon>,
+    swatch: Option<[Color32; 3]>,
     when: Option<&'a str>,
     sub: Option<&'a str>,
     value: Option<&'a str>,
@@ -459,6 +460,7 @@ impl<'a> Row<'a> {
             label,
             plain: false,
             lead: None,
+            swatch: None,
             when: None,
             sub: None,
             value: None,
@@ -481,6 +483,12 @@ impl<'a> Row<'a> {
     /// An icon before the label.
     pub fn lead(mut self, icon: Icon) -> Self {
         self.lead = Some(icon);
+        self
+    }
+
+    /// A round sample of a theme before the label: its surface, its outline and its accent.
+    pub fn swatch(mut self, surface: Color32, line: Color32, accent: Color32) -> Self {
+        self.swatch = Some([surface, line, accent]);
         self
     }
 
@@ -550,7 +558,7 @@ impl<'a> Row<'a> {
         if self.when.is_some() {
             text_left += 52.0;
         }
-        if self.lead.is_some() {
+        if self.lead.is_some() || self.swatch.is_some() {
             text_left += theme::ICON + S3;
         }
         let mut right = width - right_pad;
@@ -596,6 +604,9 @@ impl<'a> Row<'a> {
         }
         if let Some(lead) = self.lead {
             icons::paint(painter, lead, pos2(x + theme::ICON / 2.0, middle), theme::ICON, if self.enabled { c.text_2 } else { c.text_3 });
+        }
+        if let Some([surface, line, accent]) = self.swatch {
+            icons::swatch(painter, pos2(x + theme::ICON / 2.0, middle), surface, line, accent);
         }
         let text_x = rect.left() + text_left;
         put(painter, pos2(text_x, middle), Align2::LEFT_CENTER, label);

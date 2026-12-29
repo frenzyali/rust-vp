@@ -11,7 +11,7 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4.svg)
 
-[Install](#-install) · [Use it](#-use-it) · [Subtitles](#-subtitles) · [Privacy](#-privacy) · [Build it](#-build-it-yourself) · [Code signing](#-code-signing-policy)
+[Install](#-install) · [Use it](#-use-it) · [Subtitles](#-subtitles) · [Themes](#-themes) · [Privacy](#-privacy) · [Build it](#-build-it-yourself) · [Code signing](#-code-signing-policy)
 
 </div>
 
@@ -74,6 +74,13 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 ![The start screen, with the files to carry on watching](assets/screenshots/start.png)
 </details>
 
+<details>
+<summary><b>🎨 Themes</b></summary>
+<br>
+
+![The Theme page in the four themes that come with rust-vp: Midnight, Forest, Ember and Paper. Plum, last in the list, is a theme file of your own.](assets/screenshots/themes.png)
+</details>
+
 ---
 
 ## Why rust-vp
@@ -99,7 +106,7 @@ Uninstall from *Settings → Apps*; your settings file is left alone.
 
 Open files with the **folder button** on the bar (or `Ctrl+O`), **drag them onto the window** (a whole folder works too), or give them on the command line, which is also what Windows "Open with" does. Several files make a playlist. A single episode is followed by the next one in its folder when their names match up to the first number (the switch for it is at the bottom of the playlist). Starting rust-vp again, for example by opening another video from Explorer, uses the window that is already open.
 
-The bar under the picture has only what is needed all the time: play, sound, and at the right open, subtitles, playlist, **Controls** (the sliders), mini player and fullscreen. Everything else is under **Controls**: speed, audio, picture, a sleep timer (15 to 90 minutes, or the end of the file), chapters, repeating a section and updates. Whatever is not at its normal setting shows as a small label on the bar. Point at a button to see its name and its key.
+The bar under the picture has only what is needed all the time: play, sound, and at the right open, subtitles, playlist, **Controls** (the sliders), mini player and fullscreen. Everything else is under **Controls**: speed, audio, picture, a sleep timer (15 to 90 minutes, or the end of the file), chapters, repeating a section, the theme and updates. Whatever is not at its normal setting shows as a small label on the bar. Point at a button to see its name and its key.
 
 <details>
 <summary><b>⌨️ Keyboard shortcuts</b></summary>
@@ -129,7 +136,7 @@ Point at the seek bar to see a small picture of that moment.
 <details>
 <summary><b>💾 What it remembers, and where</b></summary>
 
-Volume, mute, playback speed, subtitle size, clear voices, fill the window (when chosen on the Picture page), shuffle, repeat, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Clear history* (on the start screen, and under *Recent* in the playlist) forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
+Volume, mute, playback speed, subtitle size, clear voices, fill the window (when chosen on the Picture page), shuffle, repeat, the theme, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Clear history* (on the start screen, and under *Recent* in the playlist) forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
 </details>
 
 ## 💬 Subtitles
@@ -138,6 +145,12 @@ Volume, mute, playback speed, subtitle size, clear voices, fill the window (when
 - A subtitle file with the same name as the video (`movie.srt`) is loaded automatically, also for the videos of a dropped folder. You can also drop a subtitle file on the window.
 - Subtitles too early or too late? *Subtitles → Size and timing* moves them by a tenth of a second (hold `Shift` for a whole second) and has a slider for the text size; `G` / `H` do the same from the keyboard.
 - **Find subtitles online…** (under the Subtitles button) searches [SubDL](https://subdl.com), saves the one you choose next to the video (for example `movie.EN.srt`) and loads it. An existing file is never overwritten. It needs your own SubDL key (from your account on subdl.com), which you paste in once; it is kept in your settings file. The search is **off until you agree** to a short note the first time.
+
+## 🎨 Themes
+
+*Controls → Theme* changes the colours: **Midnight** (the one it starts with), **Forest**, **Ember** and the light **Paper**.
+
+You can add your own. *Open the themes folder…* on that page opens `%APPDATA%\rust-vp\themes`; every `.json` file in it is a theme: 15 colours, each written as `#rrggbb`. The folder starts with an example to copy (`plum.json`) and a short note that says what each colour is for. A theme changes colours only. A file that is not complete, or whose text would be hard to read on its background, is not offered, and the Theme page says what is wrong with it.
 
 ## 🔒 Privacy
 

@@ -75,6 +75,10 @@ pub enum Action {
     ShowTab(Tab),
     /// Show this page of a popover; `None` closes the popover.
     ShowPage(Option<Page>),
+    /// Use this theme: one that comes with the app, or a file from the themes folder.
+    SetTheme(String),
+    /// Show the themes folder in the file manager (it is made first, with an example in it).
+    OpenThemesFolder,
     /// The red strip's close button.
     DismissNotice,
     TogglePause,

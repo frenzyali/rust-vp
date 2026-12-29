@@ -13,7 +13,8 @@ use super::bar::format_time;
 use super::extras::{self, Extra, SHAPES, ZOOMS};
 use super::icons::Icon;
 use super::sleep::{Sleep, SleepChoice};
-use super::theme::{POP_W, R_POP, S2, S3, Text};
+use super::theme::{BUILT_IN, POP_W, R_POP, S2, S3, Text};
+use super::themes::ThemeFile;
 use super::widgets::{self, Button, Head, Row, Step, Tile, colors, field, hairline, note, segmented, stepper};
 
 /// A page of a popover.
@@ -29,6 +30,7 @@ pub enum Page {
     /// Repeat a section.
     Section,
     Updates,
+    Theme,
     /// The first page of "Subtitles".
     Subtitles,
     /// Size and timing of the subtitles.
@@ -67,6 +69,12 @@ pub struct PopoverInfo<'a> {
     pub sleep: Sleep,
     /// "Tell me when a new version is out" is on.
     pub update_check: bool,
+    /// The theme in use: what the settings call it, and its name.
+    pub theme: &'a str,
+    pub theme_name: &'a str,
+    /// The user's own theme files.
+    pub themes: &'a [ThemeFile],
+    pub has_themes_folder: bool,
     /// A SubDL key has been saved.
     pub has_key: bool,
 }
@@ -157,6 +165,9 @@ fn controls(ui: &mut Ui, info: &PopoverInfo<'_>, st: &PlaybackState, actions: &m
         actions.push(Action::Extra(Extra::SavePicture));
     }
     hairline(ui);
+    if Row::new("Theme").lead(Icon::Theme).value(info.theme_name).trail(Icon::Right).show(ui).clicked() {
+        go(actions, Page::Theme);
+    }
     if Row::new("Updates").lead(Icon::Update).value(crate::update::CURRENT).trail(Icon::Right).show(ui).clicked() {
         go(actions, Page::Updates);
     }
@@ -323,6 +334,32 @@ fn updates(ui: &mut Ui, info: &PopoverInfo<'_>, actions: &mut Vec<Action>) {
     note(ui, &format!("This version: {}", crate::update::CURRENT));
 }
 
+fn themes(ui: &mut Ui, info: &PopoverInfo<'_>, actions: &mut Vec<Action>) {
+    for (id, name, look) in BUILT_IN {
+        if Row::new(name).swatch(look.surface, look.line, look.accent).checked(info.theme == id).show(ui).clicked() {
+            actions.push(Action::SetTheme(id.to_owned()));
+        }
+    }
+    for file in info.themes {
+        match &file.colors {
+            Ok(look) => {
+                if Row::new(&file.name).swatch(look.surface, look.line, look.accent).checked(info.theme == file.id).show(ui).clicked() {
+                    actions.push(Action::SetTheme(file.id.clone()));
+                }
+            }
+            // A file that cannot be used says why, in its place in the list.
+            Err(why) => {
+                Row::new(&file.id).lead(Icon::Warning).sub(&format!("Not offered: {why}.")).enabled(false).show(ui);
+            }
+        }
+    }
+    hairline(ui);
+    if Row::new("Open the themes folder\u{2026}").trail(Icon::Open).enabled(info.has_themes_folder).show(ui).clicked() {
+        actions.push(Action::OpenThemesFolder);
+    }
+    note(ui, "A theme is a small text file with 15 colours. The folder has one to copy and a note on how.");
+}
+
 fn subtitles(ui: &mut Ui, info: &PopoverInfo<'_>, st: &PlaybackState, actions: &mut Vec<Action>) {
     let loaded = st.file.is_some();
     if Row::new("Off").checked(!info.subtitles.iter().any(|track| track.selected)).enabled(loaded).show(ui).clicked() {
@@ -405,6 +442,7 @@ fn head(ui: &mut Ui, page: Page, st: &PlaybackState, actions: &mut Vec<Action>) 
         Page::Chapters => Head::new("Chapters").back(),
         Page::Section => Head::new("Repeat a section").back(),
         Page::Updates => Head::new("Updates").back(),
+        Page::Theme => Head::new("Theme").back(),
     };
     let clicks = head.show(ui);
     if clicks.back
@@ -452,6 +490,7 @@ pub fn show(ctx: &Context, page: Page, anchor: Pos2, max_height: f32, info: &Pop
             Page::Chapters => chapters(ui, info, st, &mut actions),
             Page::Section => section(ui, info, st, &mut actions),
             Page::Updates => updates(ui, info, &mut actions),
+            Page::Theme => themes(ui, info, &mut actions),
             Page::Subtitles => subtitles(ui, info, st, &mut actions),
             Page::SubtitleTuning => subtitle_tuning(ui, info, st, &mut actions),
         });
@@ -479,6 +518,7 @@ mod tests {
             Page::Chapters,
             Page::Section,
             Page::Updates,
+            Page::Theme,
             Page::Subtitles,
             Page::SubtitleTuning,
         ];
