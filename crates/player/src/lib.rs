@@ -795,7 +795,6 @@ impl Player {
         if self.cache.upscaler.new_file() {
             self.remove_rtx_filter();
         }
-        }
         let Some(mpv) = &self.mpv else {
             return Err(PlayerError::OpenFailed(format!(
                 "no player engine is running: {}",
