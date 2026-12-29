@@ -17,6 +17,7 @@ mod extras;
 mod folder;
 mod hold;
 mod icons;
+mod links;
 mod mini;
 mod online_window;
 mod playlist_panel;
@@ -164,6 +165,11 @@ pub struct App {
     updates: updates::Updates,
     /// What is typed into the SubDL key box.
     key_input: String,
+    /// What is typed into the "Open a link" window (`None` = closed). Never saved.
+    link_box: Option<String>,
+    link_focus: bool,
+    /// The channel list of the last link that was one. Never saved.
+    channels: links::Channels,
     /// The key box has been given the keyboard (once, when it appears).
     key_asked: bool,
     /// When the playing file finished loading.
@@ -305,6 +311,9 @@ impl App {
             online: Online::Closed,
             updates: updates::Updates::new(),
             key_input: String::new(),
+            link_box: None,
+            link_focus: false,
+            channels: links::Channels::default(),
             key_asked: false,
             loaded_at: None,
             wheel: 0.0,
@@ -337,6 +346,12 @@ impl App {
             app.play_current();
         }
         app
+    }
+
+    /// Goes online: only ever called for a link the user has just opened or a channel picked.
+    fn open_link(&mut self, link: &str) {
+        let Ok(player) = &mut self.player else { return };
+        self.notice = links::engine::open_link(player, link).err().map(|why| format!("{}: {why}", links::site(link)));
     }
 
     /// Writes the settings (on the saver's own thread).
@@ -740,10 +755,11 @@ impl App {
             return out;
         }
         ctx.input(|i| {
-            // Ctrl+O and Ctrl+A are shortcuts; every other key must be pressed on its own, so that
+            // Ctrl+O, Ctrl+A and Ctrl+N are shortcuts; every other key must be pressed on its own, so that
             // Ctrl+P, Alt+F and friends keep their meaning for Windows.
             if i.modifiers.command && i.key_pressed(egui::Key::O) { out.push(Action::OpenDialog); }
             if i.modifiers.command && i.key_pressed(egui::Key::A) { out.push(Action::AddDialog); }
+            if i.modifiers.command && i.key_pressed(egui::Key::N) { out.push(Action::LinkBox); }
             if i.modifiers.command || i.modifiers.alt {
                 return;
             }
@@ -802,6 +818,10 @@ impl App {
                 self.online = Online::Closed;
                 return;
             }
+            Action::ExitFullscreen if self.link_box.is_some() => {
+                self.link_box = None;
+                return;
+            }
             Action::ExitFullscreen if self.popover.is_some() => {
                 self.popover = None;
                 return;
@@ -813,6 +833,7 @@ impl App {
                 // The mini player has no room for a popover or for the small window (a download
                 // that is under way still ends by itself).
                 self.popover = None;
+                self.link_box = None;
                 if !matches!(self.online, Online::Downloading(_)) {
                     self.online = Online::Closed;
                 }
@@ -844,6 +865,31 @@ impl App {
                 return;
             }
             Action::OpenThemesFolder => return self.themes.open_folder(ctx),
+            Action::LinkBox => {
+                if !self.mini.is_on() {
+                    self.popover = None;
+                    self.link_box = Some(String::new());
+                    self.link_focus = true;
+                }
+                return;
+            }
+            Action::LinkClose => {
+                self.link_box = None;
+                return;
+            }
+            Action::LinkOpen => {
+                if let Some(link) = self.link_box.as_deref().and_then(links::clean_link) {
+                    self.link_box = None;
+                    self.open_link(&link);
+                }
+                return;
+            }
+            Action::PlayChannel(index) => {
+                if let Some(link) = self.channels.pick(index).map(|channel| channel.link.clone()) {
+                    self.open_link(&link);
+                }
+                return;
+            }
             Action::DismissNotice => {
                 self.notice = None;
                 return;
@@ -1183,6 +1229,10 @@ impl App {
             | Action::SetSleep(_)
             | Action::TogglePlaylistPanel
             | Action::ShowTab(_)
+            | Action::LinkBox
+            | Action::LinkClose
+            | Action::LinkOpen
+            | Action::PlayChannel(_)
             | Action::ShowPage(_)
             | Action::SetTheme(_)
             | Action::OpenThemesFolder
@@ -1208,6 +1258,11 @@ impl App {
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.sleep_tick(ctx);
         self.poll_player(ctx);
+        if let Some(list) = self.player.as_mut().ok().and_then(links::engine::take_channels) {
+            self.channels.set(list);
+            self.tab = Tab::Links;
+            self.show_playlist = true;
+        }
         self.hold_focus_check(ctx);
         let keys = self.media_keys.as_ref().map(MediaKeys::pressed).unwrap_or_default();
         for key in keys {
@@ -1422,13 +1477,16 @@ impl App {
         let mut rest = full;
         pending.extend(self.strips(ui, &mut rest, floating, mini));
         pending.extend(self.online_window(&ctx));
+        if let Some(text) = &mut self.link_box {
+            pending.extend(links::window(&ctx, text, &mut self.link_focus));
+        }
 
         // ...and at the bottom the bar. Floating, it shows while the mouse moves, while it is near
         // the bottom edge, or while something is open; in the mini player only while the pointer is on it.
         let zone = if mini { MINI_BOTTOM_ZONE } else { FULLSCREEN_BOTTOM_ZONE };
         let near_bottom = pointer.is_some_and(|p| p.y > full.bottom() - zone);
         let recently_moved = self.last_pointer_move.elapsed() < FULLSCREEN_IDLE && (!mini || pointer.is_some());
-        let something_open = self.popover.is_some() || !matches!(self.online, Online::Closed) || ctx.any_popup_open();
+        let something_open = self.popover.is_some() || !matches!(self.online, Online::Closed) || self.link_box.is_some() || ctx.any_popup_open();
         let controls_visible = !floating || near_bottom || something_open || recently_moved;
         self.bar.chapter_marks = self.player.as_ref().map_or(&[][..], Player::chapters).iter().map(|c| c.start).collect();
         self.bar.section = match state.as_ref().and_then(|st| st.loop_range) {
@@ -1463,7 +1521,7 @@ impl App {
                     next_in_folder: self.settings.next_in_folder,
                     can_play: self.player.is_ok(),
                 };
-                pending.extend(playlist_panel::show(ui, panel, &panel_info));
+                pending.extend(playlist_panel::show(ui, panel, &panel_info, &mut self.channels));
             }
         } else if controls_visible {
             // Look again when the idle time is up, even if nothing else wakes the window.

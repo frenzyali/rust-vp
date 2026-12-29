@@ -1,6 +1,6 @@
-//! The panel at the right of the picture, with two lists: "Up next" (the playlist: click to play,
+//! The panel at the right of the picture, with three lists: "Up next" (the playlist: click to play,
 //! move, remove, add, shuffle, repeat) and "Recent" (the files opened lately, and where each was
-//! left off).
+//! left off) and "Links" (see `links.rs`).
 use std::path::Path;
 
 use egui::{Align, Align2, CornerRadius, Id, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -8,17 +8,19 @@ use egui::{Align, Align2, CornerRadius, Id, Layout, Rect, Sense, Stroke, Ui, pos
 use super::actions::Action;
 use super::bar::format_time;
 use super::icons::{self, Icon};
+use super::links::{self, Channels};
 use super::theme::{IB, R_SEG, S1, S2, S3, S4, Text};
 use super::widgets::{self, IconButton, Row, colors, one_line, put, region, segmented, text_button, tip};
 use crate::playlist::{Playlist, Repeat};
 use crate::settings::ResumeEntry;
 
-/// Which of the two lists shows.
+/// Which of the lists shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Next,
     Recent,
+    Links,
 }
 
 /// What the panel shows.
@@ -218,7 +220,7 @@ fn recent(ui: &mut Ui, tools: Rect, list: Rect, info: &PanelInfo<'_>, actions: &
 }
 
 /// The panel, in `rect`.
-pub fn show(ui: &mut Ui, rect: Rect, info: &PanelInfo<'_>) -> Vec<Action> {
+pub fn show(ui: &mut Ui, rect: Rect, info: &PanelInfo<'_>, channels: &mut Channels) -> Vec<Action> {
     let mut actions = Vec::new();
     let c = colors(ui);
     ui.painter().rect_filled(rect, CornerRadius::ZERO, c.surface);
@@ -228,9 +230,10 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &PanelInfo<'_>) -> Vec<Action> {
     // The two tabs and the way out.
     let head = Rect::from_min_max(pos2(inner.left() + S3, inner.top() + S3), pos2(inner.right() - S2, inner.top() + S3 + IB));
     let mut tabs = region(ui, "panel_tabs", Rect::from_min_max(head.min, pos2(head.right() - IB - S2, head.bottom())), Layout::top_down(Align::Min));
-    let chosen = usize::from(info.tab == Tab::Recent);
-    if let Some(index) = segmented(&mut tabs, &["Up next", "Recent"], Some(chosen), 2, true) {
-        actions.push(Action::ShowTab(if index == 0 { Tab::Next } else { Tab::Recent }));
+    const TABS: [Tab; 3] = [Tab::Next, Tab::Recent, Tab::Links];
+    let chosen = TABS.iter().position(|tab| *tab == info.tab);
+    if let Some(tab) = segmented(&mut tabs, &["Up next", "Recent", "Links"], chosen, 3, true).and_then(|index| TABS.get(index)) {
+        actions.push(Action::ShowTab(*tab));
     }
     let close = IconButton::new(Icon::Close).quiet().on_surface().put(ui, Rect::from_min_max(pos2(head.right() - IB, head.top()), head.max), Id::unique("panel_close"));
     if tip(close, "Close the panel", Some("L")).clicked() {
@@ -245,6 +248,7 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &PanelInfo<'_>) -> Vec<Action> {
         match info.tab {
             Tab::Next => up_next(ui, tools, list, foot, info, &mut actions),
             Tab::Recent => recent(ui, tools, list, info, &mut actions),
+            Tab::Links => links::panel(ui, Rect::from_min_max(tools.min, list.max), channels, info.can_play, &mut actions),
         }
     }
     actions
