@@ -21,7 +21,7 @@ module.exports = async ({ github, context, core }) => {
   const author = pr.user.login;
 
   const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
-  const { tier, release, problems } = pr.base.ref === RELEASE_BASE
+  const { tier, release, problems, approvers } = pr.base.ref === RELEASE_BASE
     ? classifyRelease({ author, branch: pr.head.ref, sameRepo: pr.head.repo?.full_name === `${owner}/${repo}` })
     : classify({ files, author, branch: pr.head.ref });
 
@@ -45,7 +45,7 @@ module.exports = async ({ github, context, core }) => {
   const ai = runs.data.check_runs
     .filter(r => r.status === 'completed')
     .sort((a, b) => new Date(b.completed_at) - new Date(a.completed_at))[0];
-  const verdict = gate({ tier, release, guardOk: problems.length === 0, aiConclusion: ai?.conclusion ?? null, reviews, author, head });
+  const verdict = gate({ tier, release, guardOk: problems.length === 0, aiConclusion: ai?.conclusion ?? null, reviews, author, head, approvers });
   await post('merge-gate', verdict.ok, verdict.ok ? (release ? 'A human must merge this (publishes a release)' : 'Mergeable') : 'Not yet', verdict.message);
   core.info(`tier ${tier}: ${verdict.message}`);
 };

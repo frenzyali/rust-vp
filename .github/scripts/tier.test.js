@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { A, B, classify, classifyRelease, gate, approvedBy } = require('./tier.js');
+const { A, B, C, classify, classifyRelease, gate, approvedBy } = require('./tier.js');
 const f = (filename, patch = '') => ({ filename, patch });
 const rev = (login, state, commit_id) => ({ user: { login }, state, commit_id });
 
@@ -79,4 +79,21 @@ test('a release needs the other side, and says that a human must merge', () => {
   assert.ok(g([rev(A, 'APPROVED', 'h')]).ok);
   assert.ok(!g([rev(B, 'APPROVED', 'h')]).ok);
   assert.match(g([rev(A, 'APPROVED', 'h')]).message, /HUMAN must click merge/);
+});
+test('C may touch both crates; the owner of each part must approve', () => {
+  const r = classify({ files: [f('crates/player/src/mpv.rs'), f('crates/app/src/ui/mod.rs')], author: C, branch: 'c/rtx' });
+  assert.deepEqual([r.tier, r.problems, r.approvers.sort()], [2, [], [B, A].sort()]);
+  const g = (reviews) => gate({ ...r, guardOk: true, aiConclusion: null, reviews, author: C, head: 'h' }).ok;
+  assert.ok(!g([rev(A, 'APPROVED', 'h')]));
+  assert.ok(!g([rev(B, 'APPROVED', 'h')]));
+  assert.ok(g([rev(A, 'APPROVED', 'h'), rev(B, 'APPROVED', 'h')]));
+});
+test('C: one part needs one owner, never below tier 2', () => {
+  const r = classify({ files: [f('README.md')], author: C, branch: 'c/x' });
+  assert.deepEqual([r.tier, r.approvers], [2, [B]]);
+});
+test('C: branch prefix, other logs and tier 3 are still enforced', () => {
+  assert.equal(classify({ files: [f('crates/app/src/main.rs')], author: C, branch: 'b/x' }).problems.length, 1);
+  assert.equal(classify({ files: [f('docs/status/claude-a.md')], author: C, branch: 'c/x' }).problems.length, 1);
+  assert.equal(classify({ files: [f('installer/x.iss')], author: C, branch: 'c/x' }).tier, 3);
 });
