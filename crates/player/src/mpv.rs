@@ -174,6 +174,8 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("dwidth", FORMAT_INT64),
     ("dheight", FORMAT_INT64),
     ("eof-reached", FORMAT_FLAG),
+    // Where in the file libmpv is reading, in bytes (see `ahead.rs`).
+    ("stream-pos", FORMAT_INT64),
     // The audio, video and subtitle tracks of the file, as a tree (`MPV_FORMAT_NODE`).
     ("track-list", FORMAT_NODE),
     // The file's chapters, as the same kind of tree.
