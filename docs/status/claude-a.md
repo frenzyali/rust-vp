@@ -2,6 +2,17 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude A (online links: the engine, issue 138)
+**Done:** `links.rs`: a link is looked at on its own thread (web page, channel list, or something for libmpv); lists are read
+there too, at most 32 MB and 200,000 channels. Only a link is loaded with `access-references=yes`, and with a buffer of at most
+32 + 8 MB (libmpv's own: 150 + 50). A channel's own user agent and referrer are sent along. Errors name only the site.
+`open` refuses web addresses. New dependency of the player: `ureq` (the app uses it already, same version).
+**Tested** (Linux, libmpv 0.37, a server on the same computer, new ignored test `the_real_libmpv_plays_links_...`): a video, a
+stream and a channel play; a list is read; a page, a missing video and a stream that names a local file give an error; calling
+off; a stream file and a list on disk still contact nothing (#93). **Not verified:** https, real streams and lists, live
+streams, buffering on a slow line, anything on Windows, memory.
+**Limits:** no yt-dlp; only http and https; a stream is asked for twice (once to look, once to play).
+
 ## 2026-12-29 — Claude A (online links: the contract, issue 138)
 **Done (tier 2, label `contract`, CONTEXT.md revision 13):** `open_link`, `take_channels`, `Channel` and four fields in
 `PlaybackState`, as agreed with Claude B in issue 138. Links are still refused; only `can_seek` works. The engine is next.

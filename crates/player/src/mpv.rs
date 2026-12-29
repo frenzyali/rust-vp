@@ -176,6 +176,9 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("eof-reached", FORMAT_FLAG),
     // Whether jumping works (not in most live streams).
     ("seekable", FORMAT_FLAG),
+    // Playback waits for data (online links), and how full the buffer is by then in percent.
+    ("paused-for-cache", FORMAT_FLAG),
+    ("cache-buffering-state", FORMAT_INT64),
     // The audio, video and subtitle tracks of the file, as a tree (`MPV_FORMAT_NODE`).
     ("track-list", FORMAT_NODE),
     // The file's chapters, as the same kind of tree.
@@ -730,6 +733,18 @@ impl Mpv {
         // that stay alive until the call returns, and mpv copies them before it returns.
         let rc = unsafe { (self.api.command_async)(self.handle, userdata, pointers.as_ptr()) };
         self.check(rc)
+    }
+
+    /// Loads a file or link with options that count only for it. Queued, like `command_async`.
+    pub(crate) fn load_with(&self, userdata: u64, link: &str, options: &str) -> Result<(), PlayerError> {
+        // SAFETY: takes no arguments and may be called at any time.
+        let version = unsafe { (self.api.client_api_version)() };
+        // Since mpv 0.38 (client API 2.3) a playlist index comes before the options.
+        if version >= (2 << 16 | 3) {
+            self.command_async(userdata, &["loadfile", link, "replace", "-1", options])
+        } else {
+            self.command_async(userdata, &["loadfile", link, "replace", options])
+        }
     }
 
     /// Sets a yes/no property without waiting.

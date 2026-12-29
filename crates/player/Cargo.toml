@@ -14,6 +14,7 @@ egui = "0.38"
 libloading = "0.9"
 # The program window's handle, to make the video's child window inside it.
 raw-window-handle = "0.6"
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 
 # Not on Windows, where libmpv draws by itself: eframe would load the OpenGL driver (some 30 MB).
 # `glow` is required: Player::new needs eframe's OpenGL context (CreationContext::gl).

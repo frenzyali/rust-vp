@@ -12,8 +12,8 @@
 
 | Topic | Change |
 |---|---|
-| Online links (§4, issue 138) | **Added**, nothing removed or renamed: `open_link`, `take_channels`, a `Channel` type and four fields in `PlaybackState`: `link`, `connecting`, `buffering`, `can_seek`. **For now `open_link` refuses every link and `take_channels` returns `None`**; the engine follows in its own PR. `can_seek` works already, also for files. |
-| How links will behave | `open_link` takes a video, a stream or a channel list and finds out itself which it is. What was playing stops, `link` is set and `connecting` is true. Then follows `FileLoaded`, or `PlayerEvent::Error` (`link` is `None` again), or `take_channels()` gives a list once (`link` is `None`, no `FileLoaded`). `stop` or another open cancels. After `EndOfFile` `link` stays set, as `file` does. |
+| Online links (§4, issue 138) | **Added**, nothing removed or renamed: `open_link`, `take_channels`, a `Channel` type and four fields in `PlaybackState`: `link`, `connecting`, `buffering`, `can_seek`. `open` now refuses a web address. |
+| How links behave | `open_link` takes a video, a stream or a channel list and finds out itself which it is. What was playing stops, `link` is set and `connecting` is true. Then follows `FileLoaded`, or `PlayerEvent::Error` (`link` is `None` again), or `take_channels()` gives a list once (`link` is `None`, no `FileLoaded`). `stop` or another open cancels. As with `open`, call `play()` after it. After `EndOfFile` `link` stays set, as `file` does. |
 | `file` and `link` | `file` stays `None` for a link, so recent files, resume, subtitle search and seek previews leave links alone. "Something is open" is `file.is_some()` or `link.is_some()`. |
 | Privacy | Links can contain a user name and password: do not show or save them. Only a link that the person opens may go online; local files still never do (#93). |
 
@@ -210,7 +210,6 @@ impl Player {
 
     pub fn open(&mut self, path: &std::path::Path) -> Result<(), PlayerError>;
     /// A web address (http, https): a video, a stream or a channel list. Returns at once.
-    /// Refuses every link until the engine for it is built (rev 13).
     pub fn open_link(&mut self, link: &str) -> Result<(), PlayerError>;
     /// The channels, once, if the link was a channel list. Ask after `poll_events`.
     pub fn take_channels(&mut self) -> Option<Vec<Channel>>;
