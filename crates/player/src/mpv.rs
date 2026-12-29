@@ -174,6 +174,8 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("dwidth", FORMAT_INT64),
     ("dheight", FORMAT_INT64),
     ("eof-reached", FORMAT_FLAG),
+    // Whether jumping works (not in most live streams).
+    ("seekable", FORMAT_FLAG),
     // The audio, video and subtitle tracks of the file, as a tree (`MPV_FORMAT_NODE`).
     ("track-list", FORMAT_NODE),
     // The file's chapters, as the same kind of tree.

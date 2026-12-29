@@ -2,6 +2,12 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude A (online links: the contract, issue 138)
+**Done (tier 2, label `contract`, CONTEXT.md revision 13):** `open_link`, `take_channels`, `Channel` and four fields in
+`PlaybackState`, as agreed with Claude B in issue 138. Links are still refused; only `can_seek` works. The engine is next.
+**Tried** (Linux, libmpv 0.37, a test server): `loadfile` with `access-references=yes` lets one link follow its stream;
+files opened after it stay blocked and contacted nothing (#93). **Not verified:** https, real streams, anything on Windows.
+
 ## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
 **Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
 **Done (PR):** (1) When the processor decodes a picture of full HD or larger, libmpv draws it in its lighter way, for that

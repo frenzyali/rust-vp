@@ -114,6 +114,17 @@ pub struct Chapter {
     pub start: f64,
 }
 
+/// One channel of an online channel list, see [`Player::take_channels`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    /// The channel's name.
+    pub name: String,
+    /// Its link, for [`Player::open_link`]. It can contain a user name and password: do not show it.
+    pub link: String,
+    /// The group the list puts it in (for example "News"), if any.
+    pub group: Option<String>,
+}
+
 /// One audio or subtitle track of the loaded file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -147,8 +158,18 @@ pub struct Thumbnail {
 /// A cheap snapshot of the player's cached values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackState {
-    /// The loaded file, if any.
+    /// The loaded file, if any. Stays `None` for an online link, see `link`.
     pub file: Option<PathBuf>,
+    /// The online link being opened or played. It can contain a user name and password: do not
+    /// show it. Kept after the end, like `file`, until [`Player::stop`] or another open.
+    pub link: Option<String>,
+    /// From [`Player::open_link`] until the link plays, fails or turns out to be a channel list.
+    pub connecting: bool,
+    /// How full the buffer is, in percent, while playback waits for data; otherwise `None`.
+    pub buffering: Option<u8>,
+    /// Whether it is possible to jump to another moment: `false` for most live streams, and while
+    /// nothing is loaded.
+    pub can_seek: bool,
     /// Current position in seconds.
     pub position: f64,
     /// Length in seconds; `0.0` means unknown or nothing loaded.
@@ -186,6 +207,10 @@ impl Default for PlaybackState {
     fn default() -> Self {
         Self {
             file: None,
+            link: None,
+            connecting: false,
+            buffering: None,
+            can_seek: false,
             position: 0.0,
             duration: 0.0,
             paused: true,
@@ -403,6 +428,8 @@ impl Cache {
             ("chapter-list", _) => self.chapters.clear(),
             ("path", Value::Text(path)) => self.state.file = Some(PathBuf::from(path)),
             ("path", _) => self.state.file = None,
+            ("seekable", Value::Flag(yes)) => self.state.can_seek = yes,
+            ("seekable", _) => self.state.can_seek = false,
             ("dwidth", Value::Int(v)) => self.set_display_size(Some(v), None),
             ("dwidth", _) => self.set_display_size(Some(0), None),
             ("dheight", Value::Int(v)) => self.set_display_size(None, Some(v)),
@@ -459,6 +486,7 @@ impl Cache {
     /// Forgets the loaded file.
     fn clear_file(&mut self) {
         self.state.file = None;
+        self.state.can_seek = false;
         self.state.position = 0.0;
         self.state.duration = 0.0;
         self.state.video_size = None;
@@ -684,6 +712,24 @@ impl Player {
             self.set_aspect(None);
         }
         result
+    }
+
+    /// Opens a web address: a video, a stream (`.m3u8`) or a channel list. Only `http://` and
+    /// `https://`. Returns at once. The outcome arrives as [`PlayerEvent::FileLoaded`], as
+    /// [`PlayerEvent::Error`], or, for a channel list, through [`Player::take_channels`].
+    ///
+    /// Not built yet (issue 138): every link is refused with [`PlayerError::OpenFailed`], and what
+    /// is playing goes on.
+    pub fn open_link(&mut self, _link: &str) -> Result<(), PlayerError> {
+        Err(PlayerError::OpenFailed(
+            "online links cannot be played yet".to_owned(),
+        ))
+    }
+
+    /// The channels, once, if the link opened last was a channel list. Ask after
+    /// [`Player::poll_events`]; there is no event for it.
+    pub fn take_channels(&mut self) -> Option<Vec<Channel>> {
+        None // until `open_link` is built
     }
 
     /// Starts or resumes playback.
@@ -1177,6 +1223,30 @@ impl Player {
 mod tests {
     use super::*;
     use mpv::Value;
+
+    #[test]
+    fn links_are_refused_until_they_are_built() {
+        let mut p = Player::with_defaults();
+        let before = p.state();
+        let result = p.open_link("https://example.com/film.mp4");
+        assert!(matches!(result, Err(PlayerError::OpenFailed(_))));
+        assert_eq!(p.take_channels(), None);
+        assert_eq!(p.state(), before);
+        assert_eq!((before.link, before.connecting, before.buffering), (None, false, None));
+    }
+
+    #[test]
+    fn can_seek_follows_libmpv_and_ends_with_the_file() {
+        let (mut cache, mut out) = (Cache::new(), Vec::new());
+        assert!(!cache.state.can_seek);
+        cache.apply_property("seekable", Value::Flag(true), &mut out);
+        assert!(cache.state.can_seek);
+        cache.apply_property("seekable", Value::None, &mut out);
+        assert!(!cache.state.can_seek);
+        cache.apply_property("seekable", Value::Flag(true), &mut out);
+        cache.clear_file();
+        assert!(!cache.state.can_seek && out.is_empty());
+    }
 
     #[test]
     fn defaults_mean_nothing_loaded() {
