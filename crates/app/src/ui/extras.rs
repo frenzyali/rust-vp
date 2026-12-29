@@ -3,16 +3,19 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rust_vp_player::{Chapter, LOOP_MIN, PlaybackState};
+use rust_vp_player::{Chapter, LOOP_MIN};
 
 use super::App;
-use super::actions::{Action, delay_label, step_tenths};
-use super::controls::format_time;
+use super::actions::step_tenths;
+use super::bar::format_time;
+use super::icons::{self, Icon};
+use super::theme::{self, R_CTL, S2, Text};
+use super::widgets;
 
-/// Picture shapes offered in the menu.
-const SHAPES: &[(&str, f64)] = &[("16:9", 16.0 / 9.0), ("4:3", 4.0 / 3.0), ("2.35:1", 2.35)];
+/// Picture shapes offered on the Picture page.
+pub const SHAPES: &[(&str, f64)] = &[("16:9", 16.0 / 9.0), ("4:3", 4.0 / 3.0), ("2.35:1", 2.35)];
 /// Zoom steps, for black bars that are part of the film itself.
-const ZOOMS: &[f64] = &[1.0, 1.15, 1.33, 1.5];
+pub const ZOOMS: &[f64] = &[1.0, 1.15, 1.33, 1.5];
 /// How long a short message stays over the picture.
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
 /// "Previous chapter" goes to the start of this one when it is further in than this.
@@ -47,33 +50,47 @@ pub struct Extras {
     pub section_start: Option<f64>,
     /// Names of the pictures saved since the start.
     pictures: Vec<PathBuf>,
-    /// A short message over the picture, and when it appeared.
-    message: Option<(String, Instant)>,
+    /// A short message over the picture: its icon, its words, and when it appeared.
+    message: Option<(Icon, String, Instant)>,
+}
+
+/// A small card over the picture with a few words on it (an `Area`, so that the video window does
+/// not hide it). Used for the short messages and for the file name in fullscreen.
+pub fn card(ctx: &egui::Context, name: &str, at: egui::Pos2, icon: Option<Icon>, text: &str) -> egui::Rect {
+    const HEIGHT: f32 = 34.0;
+    let c = theme::colors(ctx);
+    let room = (ctx.content_rect().right() - at.x - 16.0).max(60.0);
+    let area = egui::Area::new(egui::Id::unique(name)).order(egui::Order::Foreground).interactable(false).fade_in(false).fixed_pos(at);
+    let shown = area.show(ctx, |ui| {
+        let lead = if icon.is_some() { 10.0 + 16.0 + S2 } else { 14.0 };
+        let words = widgets::one_line(ui, text, Text::Body.strong(), c.text, room - lead - 14.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(lead + words.size().x + 14.0, HEIGHT), egui::Sense::hover());
+        ui.painter().rect(rect, egui::CornerRadius::same(R_CTL), c.surface, egui::Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
+        if let Some(icon) = icon {
+            icons::paint(ui.painter(), icon, egui::pos2(rect.left() + 10.0 + 8.0, rect.center().y), 16.0, c.text_2);
+        }
+        widgets::put(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), egui::Align2::LEFT_CENTER, words);
+    });
+    shown.response.rect
 }
 
 impl Extras {
-    pub fn say(&mut self, text: impl Into<String>) {
-        self.message = Some((text.into(), Instant::now()));
+    pub fn say(&mut self, icon: Icon, text: impl Into<String>) {
+        self.message = Some((icon, text.into(), Instant::now()));
     }
 
     pub fn quiet(&mut self) {
         self.message = None;
     }
 
-    /// Draws the message over the video (an `Area`, so that the video window does not hide it).
-    pub fn show_message(&mut self, ctx: &egui::Context) {
-        let Some((text, since)) = &self.message else { return };
+    /// Draws the message with its top left corner at `at`.
+    pub fn show_message(&mut self, ctx: &egui::Context, at: egui::Pos2) {
+        let Some((icon, text, since)) = &self.message else { return };
         let Some(left) = MESSAGE_TIME.checked_sub(since.elapsed()) else {
             self.message = None;
             return;
         };
-        egui::Area::new(egui::Id::NULL.with("short_message"))
-            .order(egui::Order::Foreground)
-            .interactable(false)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 40.0))
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| ui.add(egui::Label::new(text).extend()));
-            });
+        card(ctx, "short_message", at, Some(*icon), text);
         ctx.request_repaint_after(left);
     }
 }
@@ -105,16 +122,16 @@ fn next_shape(fill: bool, aspect: Option<f64>) -> (bool, Option<f64>, &'static s
     if fill {
         return (false, Some(SHAPES[0].1), SHAPES[0].0);
     }
-    let Some(now) = aspect else { return (true, None, "Fill the screen: edges cut off (A for the next shape)") };
+    let Some(now) = aspect else { return (true, None, "Fill the window: edges cut off (A for the next shape)") };
     let index = SHAPES.iter().position(|(_, r)| (r - now).abs() < 0.001);
     match index.and_then(|i| SHAPES.get(i + 1)) {
         Some(&(name, ratio)) => (false, Some(ratio), name),
-        None => (false, None, "Normal picture"),
+        None => (false, None, "Whole picture"),
     }
 }
 
 /// Whether the next files are filled too, after the A key. The key is easily pressed by accident, so
-/// it can switch the remembered choice off but not on; only the menu does that.
+/// it can switch the remembered choice off but not on; only the Picture page does that.
 fn fill_after_key(remembered: bool, fill: bool) -> bool {
     remembered && fill
 }
@@ -163,7 +180,7 @@ fn free_picture_name(folder: &Path, video: &Path, position: f64, given: &[PathBu
 }
 
 impl App {
-    /// Remembers whether files are opened with the picture filling the screen.
+    /// Remembers whether files are opened with the picture filling the window.
     fn keep_fill(&mut self, fill: bool) {
         if self.settings.fill != fill {
             self.settings.fill = fill;
@@ -179,7 +196,7 @@ impl App {
             // These two work with nothing open and are remembered.
             Extra::ToggleClearVoices => {
                 player.set_clear_voices(!st.clear_voices);
-                self.extras.say(if st.clear_voices { "Clear voices off" } else { "Clear voices on" });
+                self.extras.say(Icon::Audio, if st.clear_voices { "Clear voices off" } else { "Clear voices on" });
             }
             Extra::ToggleFill => {
                 player.set_fill(!st.fill);
@@ -192,7 +209,7 @@ impl App {
             Extra::StepZoom => {
                 let zoom = next_zoom(st.zoom);
                 player.set_zoom(zoom);
-                self.extras.say(format!("Zoom {:.0}%", zoom * 100.0));
+                self.extras.say(Icon::Picture, format!("Zoom {:.0}%", zoom * 100.0));
             }
             Extra::SetShape(aspect) => {
                 player.set_fill(false);
@@ -203,7 +220,7 @@ impl App {
                 let (fill, aspect, name) = next_shape(st.fill, st.aspect);
                 player.set_fill(fill);
                 player.set_aspect(aspect);
-                self.extras.say(name);
+                self.extras.say(Icon::Picture, name);
                 self.keep_fill(fill_after_key(self.settings.fill, fill));
             }
             Extra::SavePicture => {
@@ -235,24 +252,24 @@ impl App {
             Extra::SectionStart => {
                 player.set_loop(None);
                 self.extras.section_start = Some(st.position);
-                self.extras.say(format!("Repeat from {} (press B again at the end)", format_time(st.position)));
+                self.extras.say(Icon::Repeat, format!("Repeat from {} (press B again at the end)", format_time(st.position)));
             }
             Extra::SectionEnd => {
                 let Some(start) = self.extras.section_start else { return };
                 if st.position - start < LOOP_MIN {
-                    self.extras.say("The end must be after the start");
+                    self.extras.say(Icon::Repeat, "The end must be after the start");
                     return;
                 }
                 player.set_loop(Some((start, st.position)));
                 // The player does not jump back by itself from the end.
                 player.seek_to(start);
                 self.extras.section_start = None;
-                self.extras.say(format!("Repeating {} to {}", format_time(start), format_time(st.position)));
+                self.extras.say(Icon::Repeat, format!("Repeating {} to {}", format_time(start), format_time(st.position)));
             }
             Extra::SectionClear => {
                 player.set_loop(None);
                 self.extras.section_start = None;
-                self.extras.say("Repeat off");
+                self.extras.say(Icon::Repeat, "Repeat off");
             }
             Extra::NextChapter | Extra::PreviousChapter => {
                 let chapters = player.chapters();
@@ -264,97 +281,11 @@ impl App {
                 if let Some(index) = target {
                     let (start, name) = (chapters[index].start, chapter_name(chapters, index));
                     player.seek_to(start);
-                    self.extras.say(name);
+                    self.extras.say(Icon::Chapters, name);
                 }
             }
         }
     }
-}
-
-fn button(ui: &mut egui::Ui, label: &str, extra: Extra, actions: &mut Vec<Action>) {
-    if ui.button(label).clicked() {
-        actions.push(Action::Extra(extra));
-    }
-}
-
-/// The lower part of the Audio menu.
-pub fn audio_rows(ui: &mut egui::Ui, st: &PlaybackState, actions: &mut Vec<Action>) {
-    ui.separator();
-    let mut clear = st.clear_voices;
-    if ui.checkbox(&mut clear, "Clear voices").on_hover_text("Quiet speech louder, loud scenes softer").changed() {
-        actions.push(Action::Extra(Extra::ToggleClearVoices));
-    }
-    ui.horizontal(|ui| {
-        ui.label(format!("Delay {}", delay_label(st.audio_delay)));
-        for (label, step) in [("-1 s", -1.0), ("-0.1", -0.1), ("+0.1", 0.1), ("+1 s", 1.0)] {
-            button(ui, label, Extra::AudioDelayBy(step), actions);
-        }
-        button(ui, "Reset", Extra::AudioDelayReset, actions);
-    });
-}
-
-/// The Picture menu.
-pub fn picture_menu(ui: &mut egui::Ui, st: &PlaybackState, actions: &mut Vec<Action>) {
-    let mut fill = st.fill;
-    if ui.checkbox(&mut fill, "Fill the screen, cutting off the edges (A steps through)").changed() {
-        actions.push(Action::Extra(Extra::ToggleFill));
-    }
-    ui.horizontal(|ui| {
-        ui.label("Shape");
-        if ui.selectable_label(st.aspect.is_none(), "As in file").clicked() {
-            actions.push(Action::Extra(Extra::SetShape(None)));
-        }
-        for &(name, ratio) in SHAPES {
-            if ui.selectable_label(st.aspect.is_some_and(|a| (a - ratio).abs() < 0.001), name).clicked() {
-                actions.push(Action::Extra(Extra::SetShape(Some(ratio))));
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Zoom (Z)").on_hover_text("For black bars that are part of the film");
-        for &zoom in ZOOMS {
-            if ui.selectable_label((st.zoom - zoom).abs() < 0.001, format!("{:.0}%", zoom * 100.0)).clicked() {
-                actions.push(Action::Extra(Extra::SetZoom(zoom)));
-            }
-        }
-    });
-    ui.separator();
-    if ui.add_enabled(st.video_size.is_some(), egui::Button::new("Save picture (C)")).clicked() {
-        actions.push(Action::Extra(Extra::SavePicture));
-        ui.close();
-    }
-}
-
-/// The "Repeat section" menu.
-pub fn section_menu(ui: &mut egui::Ui, st: &PlaybackState, start: Option<f64>, actions: &mut Vec<Action>) {
-    if let Some((a, b)) = st.loop_range {
-        ui.label(format!("{} to {}", format_time(a), format_time(b)));
-    } else if let Some(a) = start {
-        ui.label(format!("From {}", format_time(a)));
-    }
-    button(ui, "Start here", Extra::SectionStart, actions);
-    if ui.add_enabled(start.is_some(), egui::Button::new("End here")).clicked() {
-        actions.push(Action::Extra(Extra::SectionEnd));
-    }
-    if ui.add_enabled(start.is_some() || st.loop_range.is_some(), egui::Button::new("Clear")).clicked() {
-        actions.push(Action::Extra(Extra::SectionClear));
-    }
-    ui.weak("Key: B");
-}
-
-/// The Chapters menu.
-pub fn chapter_menu(ui: &mut egui::Ui, chapters: &[Chapter], position: f64, actions: &mut Vec<Action>) {
-    let current = chapter_at(chapters, position);
-    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-        for (index, chapter) in chapters.iter().enumerate() {
-            let text = format!("{}  {}", format_time(chapter.start), chapter_name(chapters, index));
-            if ui.selectable_label(current == Some(index), text).clicked() {
-                actions.push(Action::SeekTo(chapter.start));
-                ui.close();
-            }
-        }
-    });
-    ui.weak("Keys: Page Up, Page Down");
 }
 
 #[cfg(test)]
@@ -387,8 +318,8 @@ mod tests {
             (fill, aspect) = (next.0, next.1);
             seen.push(next.2);
         }
-        assert!(seen[0].starts_with("Fill the screen"));
-        assert_eq!(seen[1..], ["16:9", "4:3", "2.35:1", "Normal picture"]);
+        assert!(seen[0].starts_with("Fill the window"));
+        assert_eq!(seen[1..], ["16:9", "4:3", "2.35:1", "Whole picture"]);
         assert_eq!(next_zoom(1.0), 1.15);
         assert_eq!(next_zoom(1.5), 1.0);
     }

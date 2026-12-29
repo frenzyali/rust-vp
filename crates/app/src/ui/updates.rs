@@ -1,10 +1,9 @@
-//! The state behind the "Updates" menu and its bar. The requests themselves are in `update.rs`.
+//! The state behind the Updates page and its strip. The requests themselves are in `update.rs`.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::actions::Action;
 use crate::settings::Settings;
 use crate::update;
 
@@ -14,10 +13,12 @@ pub struct Updates {
     rx: Option<Receiver<Option<String>>>,
     /// "Check now" was pressed: say what came of it, also when that is nothing new or a failure.
     asked: bool,
-    /// What the bar says.
+    /// What the strip says.
     message: Option<String>,
-    /// The newer version the bar offers.
+    /// The newer version the strip offers.
     newer: Option<String>,
+    /// The strip answers something the user pressed, rather than the automatic check.
+    wanted: bool,
     download: Download,
     /// Whether "Update now" can work for this copy; otherwise only the release page is offered.
     can_install: bool,
@@ -31,6 +32,21 @@ enum Download {
     Running { rx: Receiver<Result<PathBuf, String>>, progress: Arc<update::Progress> },
     /// Downloaded and checked, but the app is in use: the user says when.
     Ready(PathBuf),
+}
+
+/// What the strip above the picture shows.
+pub struct Note<'a> {
+    /// The news, in the heavier weight ("Version 0.3.0 is out."); empty when there is none.
+    pub strong: String,
+    pub text: &'a str,
+    /// A newer version can be looked at.
+    pub offer: bool,
+    /// The words on the button that installs it, when this copy can do that.
+    pub install: Option<&'static str>,
+    /// It is being downloaded: closing the strip stops that.
+    pub running: bool,
+    /// The user asked for this, so it also shows in fullscreen.
+    pub wanted: bool,
 }
 
 impl Updates {
@@ -61,11 +77,12 @@ impl Updates {
 
     pub fn check_now(&mut self, ctx: &egui::Context) {
         if !matches!(self.download, Download::None) {
-            return; // the bar already says what is going on
+            return; // the strip already says what is going on
         }
         self.asked = true;
+        self.wanted = true;
         self.newer = None;
-        self.message = Some("Checking for a new version...".to_owned());
+        self.message = Some("Checking for a new version\u{2026}".to_owned());
         self.start(ctx);
     }
 
@@ -83,7 +100,7 @@ impl Updates {
     }
 
     fn offer(&mut self, tag: String) {
-        self.message = Some(format!("Version {} is out.", tag.trim_start_matches('v')));
+        self.message = Some(format!("You have {}.", update::CURRENT));
         self.newer = Some(tag);
     }
 
@@ -102,7 +119,7 @@ impl Updates {
                 let changed = settings.update_latest != tag;
                 settings.update_latest.clone_from(&tag);
                 if !matches!(self.download, Download::None) {
-                    // The bar belongs to the update that is under way.
+                    // The strip belongs to the update that is under way.
                 } else if update::is_newer(&tag) {
                     self.offer(tag);
                 } else if asked {
@@ -138,6 +155,7 @@ impl Updates {
             }
             Download::Ready(installer) => return self.install(ctx, installer),
         }
+        self.wanted = true;
         let (tx, rx) = mpsc::channel();
         let progress = Arc::new(update::Progress::default());
         let (worker_ctx, worker_progress) = (ctx.clone(), Arc::clone(&progress));
@@ -155,7 +173,7 @@ impl Updates {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => {
-                self.message = Some(format!("Downloading the new version... {} %", progress.percent()));
+                self.message = Some(format!("Downloading the new version\u{2026} {} %", progress.percent()));
                 return ctx.request_repaint_after(Duration::from_millis(250));
             }
             Err(TryRecvError::Disconnected) => Err("The download stopped unexpectedly.".to_owned()),
@@ -176,7 +194,7 @@ impl Updates {
     fn install(&mut self, ctx: &egui::Context, installer: PathBuf) {
         match update::install(&installer) {
             Ok(()) => {
-                self.message = Some("Updating...".to_owned());
+                self.message = Some("Updating\u{2026}".to_owned());
                 self.newer = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 // On Windows the window looks at the command with the next picture.
@@ -193,36 +211,45 @@ impl Updates {
         self.download = Download::None;
         self.message = None;
         self.newer = None;
+        self.wanted = false;
     }
 
-    /// The bar above the picture (nothing when there is nothing to say).
-    pub fn bar(&self, ui: &mut egui::Ui) -> Option<Action> {
-        self.message.as_ref()?;
-        egui::Panel::top("update").show(ui, |ui| self.row(ui)).inner
+    /// What the strip above the picture says (nothing when there is nothing to say).
+    pub fn note(&self) -> Option<Note<'_>> {
+        let text = self.message.as_deref()?;
+        let strong = self.newer.as_deref().map(|tag| format!("Version {} is out.", tag.trim_start_matches('v'))).unwrap_or_default();
+        let running = matches!(self.download, Download::Running { .. });
+        let offer = self.newer.is_some() && !running;
+        let install = if matches!(self.download, Download::Ready(_)) { "Restart and update" } else { "Update now" };
+        Some(Note { strong, text, offer, install: (offer && self.can_install).then_some(install), running, wanted: self.wanted })
     }
+}
 
-    /// What the bar says, with its buttons. Fullscreen shows it above the floating controls.
-    pub fn row(&self, ui: &mut egui::Ui) -> Option<Action> {
-        let message = self.message.as_deref()?;
-        let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(message);
-            let running = matches!(self.download, Download::Running { .. });
-            if self.newer.is_some() && !running {
-                if self.can_install {
-                    let label = if matches!(self.download, Download::Ready(_)) { "Restart and update" } else { "Update now" };
-                    if ui.button(label).clicked() {
-                        action = Some(Action::UpdateNow);
-                    }
-                }
-                if ui.button("Open release page").clicked() {
-                    action = Some(Action::OpenReleasePage);
-                }
-            }
-            if ui.small_button(if running { "Cancel" } else { "Dismiss" }).clicked() {
-                action = Some(Action::DismissUpdate);
-            }
-        });
-        action
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_strip_offers_what_can_be_done_at_each_step() {
+        let mut updates = Updates { can_install: true, ..Updates::default() };
+        assert!(updates.note().is_none(), "nothing to say");
+        updates.offer("v9.9.9".to_owned());
+        let note = updates.note().expect("a newer version");
+        assert_eq!((note.strong.as_str(), note.install, note.offer, note.running, note.wanted), ("Version 9.9.9 is out.", Some("Update now"), true, false, false));
+
+        let (_tx, rx) = mpsc::channel();
+        updates.download = Download::Running { rx, progress: Arc::default() };
+        let note = updates.note().expect("the download");
+        assert_eq!((note.install, note.offer, note.running), (None, false, true), "only to be cancelled");
+
+        updates.download = Download::Ready(PathBuf::new());
+        assert_eq!(updates.note().and_then(|note| note.install), Some("Restart and update"));
+
+        updates.can_install = false;
+        updates.download = Download::None;
+        let note = updates.note().expect("still newer");
+        assert_eq!((note.install, note.offer), (None, true), "only the release page");
+        updates.dismiss();
+        assert!(updates.note().is_none());
     }
 }

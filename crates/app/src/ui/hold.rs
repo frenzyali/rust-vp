@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::App;
 use super::actions::{Action, speed_label};
+use super::icons::Icon;
 
 /// Held longer than this, Space is no longer a tap.
 const TAP_TIME: Duration = Duration::from_millis(350);
@@ -105,7 +106,7 @@ impl App {
             Hold::Waiting(since) => ctx.request_repaint_after(TAP_TIME.saturating_sub(since.elapsed())),
             Hold::Fast { .. } => {
                 if let Ok(player) = &self.player {
-                    self.extras.say(format!("{} speed", speed_label(player.state().speed)));
+                    self.extras.say(Icon::Speed, format!("{} speed", speed_label(player.state().speed)));
                 }
             }
         }

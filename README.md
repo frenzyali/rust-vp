@@ -19,7 +19,7 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 
 <div align="center">
 
-<img src="assets/screenshots/tour.gif" alt="Animated tour of rust-vp: subtitles, playback speed, playlist" width="860">
+<img src="assets/screenshots/tour.gif" alt="Animated tour of rust-vp: the player, the controls, playback speed, subtitles and the playlist" width="860">
 
 </div>
 
@@ -29,28 +29,35 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 <summary><b>▶️ The player</b></summary>
 <br>
 
-![rust-vp playing a video with subtitles and the playlist open](assets/screenshots/player.png)
+![rust-vp playing a video with the playlist open](assets/screenshots/player.png)
 </details>
 
 <details>
-<summary><b>💬 Subtitle menu</b></summary>
+<summary><b>🎛️ Controls</b></summary>
 <br>
 
-![The Subtitles menu with tracks, delay and size controls](assets/screenshots/subtitles.png)
+![The Controls popover: speed, audio, picture, sleep timer, chapters and more](assets/screenshots/controls.png)
+</details>
+
+<details>
+<summary><b>💬 Subtitles</b></summary>
+<br>
+
+![The Subtitles popover with the subtitle tracks of the video](assets/screenshots/subtitles.png)
 </details>
 
 <details>
 <summary><b>⏩ Playback speed</b></summary>
 <br>
 
-![The speed menu, from 0.25x to 4x](assets/screenshots/speed.png)
+![The Speed page, from 0.25x to 4x](assets/screenshots/speed.png)
 </details>
 
 <details>
 <summary><b>📃 Playlist</b></summary>
 <br>
 
-![Three videos in the playlist, the second one playing](assets/screenshots/playlist.png)
+![Six files in the playlist, with the buttons to move or remove one](assets/screenshots/playlist.png)
 </details>
 
 <details>
@@ -58,6 +65,13 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 <br>
 
 ![The player with the playlist hidden](assets/screenshots/clean-view.png)
+</details>
+
+<details>
+<summary><b>👋 Start screen</b></summary>
+<br>
+
+![The start screen, with the files to carry on watching](assets/screenshots/start.png)
 </details>
 
 ---
@@ -83,7 +97,9 @@ Uninstall from *Settings → Apps*; your settings file is left alone.
 
 ## ▶️ Use it
 
-Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole folder works too), or give them on the command line, which is also what Windows "Open with" does. Several files make a playlist. A single episode is followed by the next one in its folder when their names match up to the first number (switch it with **Next in folder**). **Sleep** pauses after 15 to 90 minutes, or at the end of the file. Starting rust-vp again, for example by opening another video from Explorer, uses the window that is already open.
+Open files with the **folder button** on the bar (or `Ctrl+O`), **drag them onto the window** (a whole folder works too), or give them on the command line, which is also what Windows "Open with" does. Several files make a playlist. A single episode is followed by the next one in its folder when their names match up to the first number (the switch for it is at the bottom of the playlist). Starting rust-vp again, for example by opening another video from Explorer, uses the window that is already open.
+
+The bar under the picture has only what is needed all the time: play, sound, and at the right open, subtitles, playlist, **Controls** (the sliders), mini player and fullscreen. Everything else is under **Controls**: speed, audio, picture, a sleep timer (15 to 90 minutes, or the end of the file), chapters, repeating a section and updates. Whatever is not at its normal setting shows as a small label on the bar. Point at a button to see its name and its key.
 
 <details>
 <summary><b>⌨️ Keyboard shortcuts</b></summary>
@@ -100,7 +116,7 @@ Open files with **Open** (or `Ctrl+O`), **drag them onto the window** (a whole f
 | `G`, `H` | subtitles 0.1 s earlier / later (hold `Shift` for 1 s) |
 | `[` `]` `=` | slower, faster, normal speed |
 | `Page Up`, `Page Down` | previous, next chapter |
-| `A`, `Z` | step through picture shapes (fill the screen, 16:9, 4:3, 2.35:1) for this file, zoom |
+| `A`, `Z` | step through picture shapes (fill the window, 16:9, 4:3, 2.35:1) for this file, zoom |
 | `C` | save the current picture as a file in `Pictures\rust-vp` |
 | `B` | repeat a section: press at its start, at its end, and once more to stop |
 | `L` | show / hide the playlist |
@@ -113,21 +129,21 @@ Point at the seek bar to see a small picture of that moment.
 <details>
 <summary><b>💾 What it remembers, and where</b></summary>
 
-Volume, mute, playback speed, subtitle size, clear voices, fill the screen (when ticked in the Picture menu), shuffle, repeat, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Recent → Clear history* forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
+Volume, mute, playback speed, subtitle size, clear voices, fill the window (when chosen on the Picture page), shuffle, repeat, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Clear history* (on the start screen, and under *Recent* in the playlist) forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
 </details>
 
 ## 💬 Subtitles
 
-- The **Audio** and **Subtitles** menus switch tracks.
+- The **Subtitles** button on the bar switches subtitle tracks; *Controls → Audio* switches the sound.
 - A subtitle file with the same name as the video (`movie.srt`) is loaded automatically, also for the videos of a dropped folder. You can also drop a subtitle file on the window.
-- Subtitles too early or too late? The Subtitles menu has **−5 s … +5 s** buttons and a size control; `G` / `H` nudge by a tenth of a second.
-- **Find subtitles online…** (in the Subtitles menu) searches [SubDL](https://subdl.com), saves the one you choose next to the video (for example `movie.EN.srt`) and loads it. An existing file is never overwritten. It needs your own SubDL key (from your account on subdl.com), which you paste in once; it is kept in your settings file. The search is **off until you agree** to a short note the first time.
+- Subtitles too early or too late? *Subtitles → Size and timing* moves them by a tenth of a second (hold `Shift` for a whole second) and has a slider for the text size; `G` / `H` do the same from the keyboard.
+- **Find subtitles online…** (under the Subtitles button) searches [SubDL](https://subdl.com), saves the one you choose next to the video (for example `movie.EN.srt`) and loads it. An existing file is never overwritten. It needs your own SubDL key (from your account on subdl.com), which you paste in once; it is kept in your settings file. The search is **off until you agree** to a short note the first time.
 
 ## 🔒 Privacy
 
 - **No telemetry, no accounts, no ads.** The program does not "phone home".
 - Only two things ever use the internet, and only if you ask: *Find subtitles online…* and new versions (the check and *Update now*). *Find subtitles online…* sends the **file name** of the video (not the video), the language you picked, and your internet address (as any website sees). It never runs by itself.
-- **New versions:** *Updates → Tell me when a new version is out* is **off** unless you switch it on; then the app asks GitHub at most once a day. *Check now* asks once when you press it. GitHub sees your internet address; nothing about you or your files is sent. *Update now* (only when you press it) downloads the new installer from this repository's releases, checks that it is exactly the published file (SHA-256), installs it and starts the app again.
+- **New versions:** *Controls → Updates → Tell me when a new version is out* is **off** unless you switch it on; then the app asks GitHub at most once a day. *Check now* asks once when you press it. GitHub sees your internet address; nothing about you or your files is sent. *Update now* (only when you press it) downloads the new installer from this repository's releases, checks that it is exactly the published file (SHA-256), installs it and starts the app again.
 - Everything you set stays on your PC in `%APPDATA%\rust-vp\settings.json` (see above).
 - While a file is loaded, its **file name** is given to Windows for the media box (the one that appears with the volume or media keys, also on the lock screen). It stays on your PC.
 - The "one window" feature talks only to itself on your own PC (`127.0.0.1`); nothing leaves your computer.
@@ -163,4 +179,4 @@ Planned once approved: free code signing provided by [SignPath.io](https://about
 ## License and credits
 
 rust-vp is licensed under the **Apache-2.0** license (see `LICENSE`).
-Video and audio decoding: [libmpv](https://mpv.io) (LGPL; license texts in `assets/licenses/`). Window and controls: [egui](https://github.com/emilk/egui). Online subtitles: [SubDL](https://subdl.com).
+Video and audio decoding: [libmpv](https://mpv.io) (LGPL; license texts in `assets/licenses/`). Window and controls: [egui](https://github.com/emilk/egui). Typeface: [Inter](https://rsms.me/inter/) (SIL Open Font License; `assets/licenses/Inter-OFL.txt`). Online subtitles: [SubDL](https://subdl.com).
