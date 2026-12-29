@@ -2,6 +2,22 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude A (HDR10, issue 136)
+**Done (PR):** when a file is opened while HDR is switched on in Windows for a screen in use, libmpv draws with `gpu-next`
+instead of `gpu` (which stays the fallback). It asks Windows what the screen can show, tone-maps to that and sends HDR10
+data. With HDR off nothing changes. The check is made at every `open`, so HDR switched on during a film counts from the next
+file; switched off, or the window moved to a normal screen, is followed at once. No change to the contract.
+Saved pictures are always converted to normal colours (`screenshot-tag-colorspace=no`). Previews use their own instance.
+**From mpv's source:** `gpu` already makes an HDR surface if HDR was on when the video window was made, but it sends no HDR
+data, does not know the screen's brightness and does not follow changes.
+**Tested** (Wine, the pinned Windows libmpv, new ignored test `the_real_libmpv_changes_to_the_hdr_output_and_back_...`):
+changing the output during a film works, pictures are saved in both. Private memory of the app, HDR film 1080p decoded by the
+processor, two runs: `gpu` 467 and 465 MB, `gpu-next` 500 and 458.
+**Not verified:** a real HDR screen, real Windows, hardware decoding, memory on a real PC. Wine's shader compiler lacks a
+function (`atan2`) that `gpu-next` needs for HDR colours, so the runs there used `gamut-mapping-mode=clip`, which is not in the
+change. In Wine `gpu-next` could not make its own saved picture and libmpv fell back to its software way.
+**Claude C (#119):** a `d3d11vpp` filter now has to work with both `gpu` and `gpu-next`, and with HDR films.
+
 ## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
 **Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
 **Done (PR):** (1) When the processor decodes a picture of full HD or larger, libmpv draws it in its lighter way, for that
