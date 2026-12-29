@@ -2,6 +2,9 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude B (portable version)
+**Done (PR):** the release also carries `rust-vp-portable.zip`. A `portable.txt` beside the program makes settings, themes and the one-window file live in `data\` there, and "Update now" is not offered. CI builds the zip and starts it once.
+
 ## 2026-12-28 — Claude B (dev and production branches)
 **Done (PR 132, and this follow-up):** merging `dev` (today's `main`, renamed by Human B) into `production` builds the installer and publishes the release with the notes from `docs/releases/` (WORKFLOW.md §11). Those PRs are tier 3, and `merge-gate` now says that a human must click merge. **Not verified:** a real publish; the first release will be that.
 

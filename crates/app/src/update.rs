@@ -136,7 +136,7 @@ impl Progress {
 /// Whether this copy was put here by our installer. Any other copy (an unpacked zip, a build of your
 /// own) would not be replaced by it: the update would land in a second place.
 pub fn can_install() -> bool {
-    cfg!(windows) && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file())
+    cfg!(windows) && crate::settings::portable_dir().is_none() && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file())
 }
 
 /// Where downloads go: a folder of our own, so that no file lying around (as in Downloads) is

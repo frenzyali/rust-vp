@@ -100,6 +100,8 @@ Plays nearly everything, remembers where you stopped, and keeps out of your way.
 
 Uninstall from *Settings → Apps*; your settings file is left alone.
 
+**Portable (no install):** download `rust-vp-portable.zip` from the same release page, unpack it and run `rust-vp.exe`. Settings and your own themes stay in the `data` folder beside it (wherever this page says `%APPDATA%\rust-vp`, a portable copy uses that folder). To update, unpack the new zip over the old folder. It does not appear in *Open with* by itself. (Available from the release after 0.2.0.)
+
 > **Windows may say "unknown publisher"** the first time, because the program is not code-signed yet. See the [code signing policy](#-code-signing-policy).
 
 ## ▶️ Use it
