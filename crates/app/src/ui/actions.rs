@@ -71,8 +71,14 @@ pub enum Action {
     ToggleNextInFolder,
     SetSleep(SleepChoice),
     TogglePlaylistPanel,
-    /// "Up next" or "Recent" in the playlist panel.
+    /// "Up next", "Recent" or "Links" in the playlist panel.
     ShowTab(Tab),
+    /// Show the window a link is pasted into, close it, or open what is in it.
+    LinkBox,
+    LinkClose,
+    LinkOpen,
+    /// The channel at this place in the channel list.
+    PlayChannel(usize),
     /// Show this page of a popover; `None` closes the popover.
     ShowPage(Option<Page>),
     /// Use this theme: one that comes with the app, or a file from the themes folder.

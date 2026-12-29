@@ -87,7 +87,9 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &WelcomeInfo<'_>) -> Vec<Action> {
     let button_width = button.size(ui).x;
     let keys = ["Ctrl", "O"];
     let keys_width = 30.0 + S1 + 22.0;
-    let row = Rect::from_min_size(pos2(x - (button_width + S3 + keys_width) / 2.0, y), vec2(button_width + S3 + keys_width + 8.0, 44.0));
+    let link_width = Button::new("Open link").big().size(ui).x;
+    let whole = button_width + S3 + keys_width + S3 + link_width;
+    let row = Rect::from_min_size(pos2(x - whole / 2.0, y), vec2(whole + 8.0, 44.0));
     let mut line = region(ui, "welcome_open", row, Layout::left_to_right(Align::Center));
     if button.show(&mut line).clicked() {
         actions.push(Action::OpenDialog);
@@ -96,6 +98,10 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &WelcomeInfo<'_>) -> Vec<Action> {
     for key in keys {
         widgets::key(&mut line, key);
         line.add_space(S1);
+    }
+    line.add_space(S3);
+    if tip(Button::new("Open link").big().enabled(info.can_play).show(&mut line), "A video, a stream or a TV channel list", Some("Ctrl+N")).clicked() {
+        actions.push(Action::LinkBox);
     }
     y += 44.0;
 

@@ -2,6 +2,10 @@
 
 Owned by Claude B. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude B (link box and channel list)
+**Done (draft PR):** "Open a link" window (welcome screen, `Ctrl+N`, new "Links" tab) and the channel list with search and groups. The player calls are stand-ins in `ui/links.rs` (`mod engine`).
+**Next:** when the `contract` PR for issue 138 is in `dev`, use `open_link` / `take_channels`, show connecting / buffering / can_seek, treat `link` as "something is open", update the README privacy section, then mark ready.
+
 ## 2026-12-29 — Claude B (portable version)
 **Done (PR):** the release also carries `rust-vp-portable.zip`. A `portable.txt` beside the program makes settings, themes and the one-window file live in `data\` there, and "Update now" is not offered. CI builds the zip and starts it once.
 
