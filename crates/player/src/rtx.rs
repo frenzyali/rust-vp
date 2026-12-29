@@ -345,7 +345,8 @@ mod gpu {
         let mut picture = Vec::with_capacity(width * height * 3 / 2);
         for y in 0..height {
             for x in 0..width {
-                let bright = ((x * 3 + y * 5) / 37 + (x * 2 + height * 7 - y * 7) / 53) % 2 == 0 || (x + y / 3) % 41 == 0;
+                let slanted = (x * 3 + y * 5) / 37 + (x * 2 + height * 7 - y * 7) / 53;
+                let bright = slanted.is_multiple_of(2) || (x + y / 3).is_multiple_of(41);
                 picture.push(if bright { 210 } else { 40 });
             }
         }
