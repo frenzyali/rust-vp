@@ -38,7 +38,7 @@ fn same_path_with(a: &str, b: &str, ignore_case: bool) -> bool {
 
 /// The keys this version knows. Anything else in the file (written by a newer version) is kept.
 const KNOWN_KEYS: &[&str] =
-    &["volume", "muted", "speed", "subtitle_scale", "clear_voices", "fill", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
+    &["volume", "muted", "speed", "subtitle_scale", "clear_voices", "fill", "rtx_upscaling", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
         "online_language", "subdl_key", "update_check", "update_checked", "update_latest", "theme"];
 
 /// The theme a fresh installation starts with.
@@ -119,6 +119,8 @@ pub struct Settings {
     pub clear_voices: bool,
     /// The picture is cropped to fill the window.
     pub fill: bool,
+    /// "RTX upscaling" is on (off until the user switches it on: it uses more power).
+    pub rtx_upscaling: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     /// A file opened on its own is followed by the next one of its folder.
@@ -157,6 +159,7 @@ impl Default for Settings {
             subtitle_scale: 1.0,
             clear_voices: false,
             fill: false,
+            rtx_upscaling: false,
             shuffle: false,
             repeat: Repeat::Off,
             next_in_folder: true,
@@ -188,6 +191,7 @@ impl Settings {
             subtitle_scale: object.get("subtitle_scale").and_then(Value::as_f64).unwrap_or(defaults.subtitle_scale),
             clear_voices: object.get("clear_voices").and_then(Value::as_bool).unwrap_or(false),
             fill: object.get("fill").and_then(Value::as_bool).unwrap_or(false),
+            rtx_upscaling: object.get("rtx_upscaling").and_then(Value::as_bool).unwrap_or(false),
             shuffle: object.get("shuffle").and_then(Value::as_bool).unwrap_or(defaults.shuffle),
             repeat: object
                 .get("repeat")
@@ -238,6 +242,7 @@ impl Settings {
         object.insert("subtitle_scale".into(), self.subtitle_scale.into());
         object.insert("clear_voices".into(), self.clear_voices.into());
         object.insert("fill".into(), self.fill.into());
+        object.insert("rtx_upscaling".into(), self.rtx_upscaling.into());
         object.insert("shuffle".into(), self.shuffle.into());
         object.insert("repeat".into(), serde_json::to_value(self.repeat).unwrap_or(Value::Null));
         object.insert("next_in_folder".into(), self.next_in_folder.into());
@@ -530,6 +535,15 @@ mod tests {
         let back = Settings::from_json(&s.to_json()).expect("an object");
         assert_eq!(back.resume_for("a.mkv").map(|e| (e.audio_delay, e.subtitle_delay)), Some((0.4, 1.2)));
         assert!(back.clear_voices && back.fill);
+    }
+
+    #[test]
+    fn rtx_upscaling_is_off_until_switched_on_and_then_remembered() {
+        let read = |text: &str| Settings::from_json(&serde_json::from_str(text).expect("JSON")).expect("an object");
+        assert!(!read("{}").rtx_upscaling, "a settings file from an older version");
+        assert!(!read(r#"{"rtx_upscaling": "yes"}"#).rtx_upscaling);
+        let on = Settings { rtx_upscaling: true, ..Settings::default() };
+        assert!(Settings::from_json(&on.to_json()).expect("an object").rtx_upscaling);
     }
 
     #[test]

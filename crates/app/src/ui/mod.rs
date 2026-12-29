@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use rust_vp_player::{Chapter, Player, PlayerError, PlayerEvent, Track, VOLUME_MAX, VOLUME_MIN};
+use rust_vp_player::{Chapter, Player, PlayerError, PlayerEvent, RtxStatus, Track, VOLUME_MAX, VOLUME_MIN};
 
 use rust_vp_player::{SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN};
 
@@ -328,6 +328,7 @@ impl App {
             player.set_subtitle_scale(app.settings.subtitle_scale);
             player.set_clear_voices(app.settings.clear_voices);
             player.set_fill(app.settings.fill);
+            player.set_rtx_upscaling(app.settings.rtx_upscaling);
         }
         if app.updates.automatic(ctx, &mut app.settings) {
             app.persist();
@@ -1560,6 +1561,7 @@ impl App {
                 chapters,
                 section_start: self.extras.section_start,
                 hardware: self.hardware.as_deref(),
+                rtx: self.player.as_ref().map_or(RtxStatus::Off, Player::rtx_status),
                 sleep: self.sleep,
                 update_check: self.settings.update_check,
                 theme: &self.settings.theme,

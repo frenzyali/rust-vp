@@ -136,9 +136,15 @@ Point at the seek bar to see a small picture of that moment.
 </details>
 
 <details>
+<summary><b>🔍 RTX upscaling (NVIDIA RTX cards)</b></summary>
+
+*Controls → Picture → RTX upscaling* lets the graphics card sharpen videos that are shown larger than they are (NVIDIA RTX Video Super Resolution). It is **off** until you switch it on, because the card then uses more power. It also has to be on in the NVIDIA app: *System → Video → Super Resolution*. The Picture page says whether it is really working, and if not, why. Videos that are already as large as the window, and HDR videos, play as usual.
+</details>
+
+<details>
 <summary><b>💾 What it remembers, and where</b></summary>
 
-Volume, mute, playback speed, subtitle size, clear voices, fill the window (when chosen on the Picture page), shuffle, repeat, the theme, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Clear history* (on the start screen, and under *Recent* in the playlist) forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
+Volume, mute, playback speed, subtitle size, clear voices, fill the window (when chosen on the Picture page), RTX upscaling, shuffle, repeat, the theme, window size and place, the last 10 files you opened, and where you stopped in each file (together with its subtitle and sound timing, if you shifted them) are stored in `%APPDATA%\rust-vp\settings.json`. **That file contains the full paths of those files.** *Clear history* (on the start screen, and under *Recent* in the playlist) forgets the recent files and the positions. If the settings file is damaged it is kept as `settings.json.bad` and the app starts with defaults; it is never overwritten.
 </details>
 
 ## 💬 Subtitles

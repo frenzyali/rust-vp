@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use libloading::Library;
 
+use crate::rtx::VideoParams;
 use crate::{Chapter, PlayerError};
 
 /// File name of libmpv, looked up in the program's own folder only.
@@ -171,8 +172,13 @@ const OBSERVED: &[(&str, c_int)] = &[
     ("sub-scale", FORMAT_DOUBLE),
     ("audio-delay", FORMAT_DOUBLE),
     ("path", FORMAT_STRING),
-    ("dwidth", FORMAT_INT64),
-    ("dheight", FORMAT_INT64),
+    // The video as it is stored and meant to be seen, as a tree. Not `dwidth` and `dheight`: those
+    // are taken after the filters, so RTX upscaling would change them.
+    ("video-params", FORMAT_NODE),
+    // The width of the frames after the filters: tells whether they were enlarged.
+    ("video-out-params/w", FORMAT_INT64),
+    // The size of the window and of the black bars in it, as a tree.
+    ("osd-dimensions", FORMAT_NODE),
     ("eof-reached", FORMAT_FLAG),
     // Where in the file libmpv is reading, in bytes (see `ahead.rs`).
     ("stream-pos", FORMAT_INT64),
@@ -423,6 +429,11 @@ pub(crate) enum Value {
     Tracks(Vec<TrackInfo>),
     /// The chapters of the loaded file (the `chapter-list` property).
     Chapters(Vec<Chapter>),
+    /// The video before any filter (the `video-params` property).
+    Video(VideoParams),
+    /// Width and height that the whole video is shown at, in pixels of the screen (from the
+    /// `osd-dimensions` property). More than the window has if the video is cropped or zoomed.
+    Shown(i64, i64),
 }
 
 /// The events the player cares about, copied out of libmpv's memory.
@@ -976,6 +987,15 @@ unsafe fn property_event(raw: &RawEvent) -> Option<Event> {
                 // SAFETY: as for "track-list".
                 Value::Chapters(unsafe { parse_chapter_list(&*(property.data as *const RawNode)) })
             }
+            FORMAT_NODE if name == "video-params" => {
+                // SAFETY: as for "track-list".
+                Value::Video(unsafe { parse_video_params(&*(property.data as *const RawNode)) })
+            }
+            FORMAT_NODE if name == "osd-dimensions" => {
+                // SAFETY: as for "track-list".
+                let (width, height) = unsafe { parse_shown_size(&*(property.data as *const RawNode)) };
+                Value::Shown(width, height)
+            }
             _ => Value::None,
         }
     };
@@ -1116,6 +1136,67 @@ unsafe fn parse_chapter(entry: &RawNode) -> Option<Chapter> {
         title: title.filter(|title| !title.is_empty()),
         start: start.max(0.0),
     })
+}
+
+/// Reads libmpv's `video-params` (a map). What is missing stays 0 or empty.
+///
+/// # Safety
+/// As for [`parse_track_list`].
+unsafe fn parse_video_params(node: &RawNode) -> VideoParams {
+    let mut video = VideoParams::default();
+    let (mut format, mut format_on_card) = (None, None);
+    // SAFETY: valid per this function's contract.
+    for (key, value) in unsafe { node_fields(node) } {
+        let number = match &*key {
+            "w" => &mut video.width,
+            "h" => &mut video.height,
+            "dw" => &mut video.display_width,
+            "dh" => &mut video.display_height,
+            "rotate" => &mut video.rotate,
+            "pixelformat" => {
+                // SAFETY: `value` is a node of the same tree, valid per this function's contract.
+                format = unsafe { node_text(value) };
+                continue;
+            }
+            "hw-pixelformat" => {
+                // SAFETY: as above.
+                format_on_card = unsafe { node_text(value) };
+                continue;
+            }
+            "gamma" => {
+                // SAFETY: as above.
+                video.gamma = unsafe { node_text(value) }.unwrap_or_default();
+                continue;
+            }
+            _ => continue,
+        };
+        // SAFETY: as above.
+        *number = unsafe { node_int(value) }.unwrap_or(0);
+    }
+    video.format = format_on_card.or(format).unwrap_or_default();
+    video
+}
+
+/// Reads from libmpv's `osd-dimensions` (a map) how large the video is shown: the window without the
+/// margins, which are negative where the video sticks out.
+///
+/// # Safety
+/// As for [`parse_track_list`].
+unsafe fn parse_shown_size(node: &RawNode) -> (i64, i64) {
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: valid per this function's contract.
+    for (key, value) in unsafe { node_fields(node) } {
+        // SAFETY: `value` is a node of the same tree, valid per this function's contract.
+        let number = unsafe { node_int(value) }.unwrap_or(0);
+        match &*key {
+            "w" => width += number,
+            "ml" | "mr" => width -= number,
+            "h" => height += number,
+            "mt" | "mb" => height -= number,
+            _ => {}
+        }
+    }
+    (width, height)
 }
 
 /// The text of a string node, if it is one.
@@ -1528,6 +1609,69 @@ mod tests {
         let entry = RawNode { value: RawNodeValue { list: &raw mut untimed }, format: FORMAT_NODE_MAP };
         // SAFETY: as above.
         assert_eq!(unsafe { parse_chapter(&entry) }, None);
+    }
+
+    /// Reads a map of the given entries the way libmpv hands it over.
+    fn with_map<T>(entries: &[(&CStr, RawNode)], read: impl FnOnce(&RawNode) -> T) -> T {
+        let mut keys: Vec<*mut c_char> = entries.iter().map(|(key, _)| key.as_ptr().cast_mut()).collect();
+        let mut values: Vec<RawNode> =
+            // SAFETY: a union member of 8 bytes, the size of the union, copied as it is.
+            entries.iter().map(|(_, node)| RawNode { value: RawNodeValue { int64: unsafe { node.value.int64 } }, format: node.format }).collect();
+        let mut map = RawNodeList {
+            num: c_int::try_from(entries.len()).expect("a small map"),
+            values: values.as_mut_ptr(),
+            keys: keys.as_mut_ptr(),
+        };
+        read(&RawNode { value: RawNodeValue { list: &raw mut map }, format: FORMAT_NODE_MAP })
+    }
+
+    fn number(value: i64) -> RawNode {
+        RawNode { value: RawNodeValue { int64: value }, format: FORMAT_INT64 }
+    }
+
+    fn text(value: &CStr) -> RawNode {
+        // All eight bytes are set: a pointer has that many on the systems we build for.
+        RawNode { value: RawNodeValue { string: value.as_ptr().cast_mut() }, format: FORMAT_STRING }
+    }
+
+    #[test]
+    fn the_video_params_are_read_and_the_format_on_the_card_counts() {
+        let entries = [
+            (c"pixelformat", text(c"d3d11")),
+            (c"hw-pixelformat", text(c"p010")),
+            (c"w", number(720)),
+            (c"h", number(576)),
+            (c"dw", number(1024)),
+            (c"dh", number(576)),
+            (c"gamma", text(c"pq")),
+            (c"rotate", number(90)),
+        ];
+        // SAFETY: a well-formed map, alive during the call.
+        let video = with_map(&entries, |node| unsafe { parse_video_params(node) });
+        let expected = VideoParams {
+            width: 720,
+            height: 576,
+            display_width: 1024,
+            display_height: 576,
+            rotate: 90,
+            format: "p010".to_owned(),
+            gamma: "pq".to_owned(),
+        };
+        assert_eq!(video, expected);
+        // SAFETY: as above.
+        let video = with_map(&entries[..1], |node| unsafe { parse_video_params(node) });
+        assert_eq!(video, VideoParams { format: "d3d11".to_owned(), ..VideoParams::default() });
+    }
+
+    #[test]
+    fn the_shown_size_is_the_window_without_bars_or_with_what_sticks_out() {
+        let window = |top, left| {
+            [(c"w", number(1600)), (c"h", number(900)), (c"mt", number(top)), (c"mb", number(top)), (c"ml", number(left)), (c"mr", number(left))]
+        };
+        // SAFETY: a well-formed map, alive during the call.
+        assert_eq!(with_map(&window(110, 0), |node| unsafe { parse_shown_size(node) }), (1600, 680));
+        // SAFETY: as above.
+        assert_eq!(with_map(&window(-450, -800), |node| unsafe { parse_shown_size(node) }), (3200, 1800));
     }
 
     #[test]
