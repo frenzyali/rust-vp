@@ -39,7 +39,19 @@ fn same_path_with(a: &str, b: &str, ignore_case: bool) -> bool {
 /// The keys this version knows. Anything else in the file (written by a newer version) is kept.
 const KNOWN_KEYS: &[&str] =
     &["volume", "muted", "speed", "subtitle_scale", "clear_voices", "fill", "shuffle", "repeat", "next_in_folder", "recent", "resume", "window", "online_subtitles",
-        "online_language", "subdl_key", "update_check", "update_checked", "update_latest"];
+        "online_language", "subdl_key", "update_check", "update_checked", "update_latest", "theme"];
+
+/// The theme a fresh installation starts with.
+pub const DEFAULT_THEME: &str = "midnight";
+
+/// What the `theme` setting may hold: the name of a theme that comes with the app, or the name of
+/// one file in the themes folder. Never a path: a settings file must not be able to point anywhere else.
+pub fn is_theme_id(id: &str) -> bool {
+    (1..=80).contains(&id.chars().count())
+        && id != "."
+        && id != ".."
+        && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+}
 
 /// Where one file was left off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,6 +141,9 @@ pub struct Settings {
     pub update_checked: u64,
     /// The newest release tag GitHub has answered with (such as `v0.2.0`), or empty.
     pub update_latest: String,
+    /// The look: a theme that comes with the app (`midnight`, `forest`, `ember`, `paper`) or the
+    /// name of a file in the themes folder (such as `sunset.json`).
+    pub theme: String,
     /// Keys from a newer version of the app, written back unchanged.
     extra: Map<String, Value>,
 }
@@ -154,6 +169,7 @@ impl Default for Settings {
             update_check: false,
             update_checked: 0,
             update_latest: String::new(),
+            theme: DEFAULT_THEME.to_owned(),
             extra: Map::new(),
         }
     }
@@ -207,6 +223,7 @@ impl Settings {
                 .filter(|tag| crate::update::parse_version(tag).is_some())
                 .unwrap_or_default()
                 .to_owned(),
+            theme: object.get("theme").and_then(Value::as_str).filter(|id| is_theme_id(id)).map_or(defaults.theme, str::to_owned),
             extra: object.iter().filter(|(k, _)| !KNOWN_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         };
         settings.sanitize();
@@ -232,6 +249,7 @@ impl Settings {
         object.insert("update_check".into(), self.update_check.into());
         object.insert("update_checked".into(), self.update_checked.into());
         object.insert("update_latest".into(), self.update_latest.clone().into());
+        object.insert("theme".into(), self.theme.clone().into());
         match &self.window {
             Some(window) => object.insert("window".into(), serde_json::to_value(window).unwrap_or(Value::Null)),
             None => object.remove("window"),
@@ -727,12 +745,12 @@ mod tests {
     #[test]
     fn keys_from_a_newer_version_survive_a_save() {
         let dir = temp_dir("newer");
-        let file = write(&dir, br#"{"volume": 60.0, "theme": {"dark": true}, "brightness": 1.5}"#);
+        let file = write(&dir, br#"{"volume": 60.0, "layout": {"compact": true}, "brightness": 1.5}"#);
         let loaded = load(&file);
         save(&file, &loaded.settings).expect("save works");
         let text = std::fs::read_to_string(&file).expect("read back");
         let json: Value = serde_json::from_str(&text).expect("valid json");
-        assert_eq!(json["theme"]["dark"], Value::Bool(true));
+        assert_eq!(json["layout"]["compact"], Value::Bool(true));
         assert_eq!(json["brightness"], Value::from(1.5));
         assert_eq!(json["volume"], Value::from(60.0));
         let _ = std::fs::remove_dir_all(&dir);
@@ -748,6 +766,23 @@ mod tests {
         assert_eq!(s.volume, 150.0);
         assert!(s.resume.is_empty());
         assert_eq!(s.recent.len(), MAX_RECENT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_theme_is_kept_and_a_path_is_never_taken_for_one() {
+        let dir = temp_dir("theme");
+        let file = dir.join("settings.json");
+        let chosen = Settings { theme: "sunset.json".to_owned(), ..Settings::default() };
+        save(&file, &chosen).expect("save works");
+        assert_eq!(load(&file).settings.theme, "sunset.json");
+        for bad in [r#""..\\..\\evil.json""#, r#""a/b.json""#, r#""C:themes.json""#, r#""""#, "7", r#""..""#] {
+            let file = write(&dir, format!(r#"{{"theme": {bad}, "volume": 40}}"#).as_bytes());
+            let loaded = load(&file).settings;
+            assert_eq!(loaded.theme, DEFAULT_THEME, "{bad}");
+            assert_eq!(loaded.volume, 40.0, "the rest of the file still counts");
+        }
+        assert!(is_theme_id("midnight") && is_theme_id("My theme (2).json") && !is_theme_id(&"x".repeat(81)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

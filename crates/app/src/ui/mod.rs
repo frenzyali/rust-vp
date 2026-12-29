@@ -1,20 +1,33 @@
-//! Main window: video area + controls bar, driven by Claude A's `Player`.
+//! Main window: the picture, the bar under it, and what floats over them, driven by Claude A's `Player`.
 //!
 //! Per frame: `poll_events()` first, then `state()` (CONTEXT.md §4). Everything the user can do
 //! becomes an [`Action`]; [`App::apply`] is the single place that calls the `Player`. If the
 //! player cannot start (e.g. `libmpv-2.dll` missing), the reason is shown on screen and the window
 //! still opens. The open dialog runs on its own thread, so the window never freezes.
+//!
+//! The window is laid out by hand, from the top: strips (errors, questions, news), the picture
+//! with the playlist panel at its right, the bar. On Windows the video is a window of its own
+//! above the interface, which only makes room for an `egui::Area`; so everything that lies over
+//! the picture (popovers, the small window for online subtitles, short messages, the bar in
+//! fullscreen) is one. How things look is in `theme.rs` (colours, sizes), `icons.rs` and `widgets.rs`.
 
 mod actions;
-mod controls;
+mod bar;
 mod extras;
 mod folder;
 mod hold;
+mod icons;
 mod mini;
+mod online_window;
 mod playlist_panel;
+mod popover;
 mod sleep;
+mod strips;
 mod theme;
+mod themes;
 mod updates;
+mod welcome;
+mod widgets;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -22,16 +35,23 @@ use std::time::{Duration, Instant};
 
 use rust_vp_player::{Chapter, Player, PlayerError, PlayerEvent, Track, VOLUME_MAX, VOLUME_MIN};
 
+use rust_vp_player::{SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN};
+
 use crate::media;
 use crate::media_keys::{MediaKeys, NowPlaying};
-use crate::online::{self, Hit};
-use crate::playlist::Playlist;
+use crate::online;
+use crate::playlist::{Playlist, Repeat};
 use crate::settings::{self, ResumeEntry, Saver, Settings};
 use crate::window;
 use actions::{Action, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, is_subtitle_file};
 use extras::Extra;
 use hold::Hold;
+use icons::Icon;
+use online_window::Online;
+use playlist_panel::Tab;
+use popover::Page;
 use sleep::Sleep;
+use theme::{PANEL_W, S2, S4};
 
 /// Seconds a plain arrow key seeks; with Shift it is the long jump.
 const SEEK_STEP: f64 = 5.0;
@@ -71,6 +91,11 @@ const FULLSCREEN_BOTTOM_ZONE: f32 = 150.0;
 const MINI_BOTTOM_ZONE: f32 = 70.0;
 /// Percent per mouse-wheel notch over the picture.
 const WHEEL_VOLUME_STEP: f64 = 5.0;
+/// A file without a picture gets its name shown over the black, once it has been loaded this long
+/// (a film has no picture either for a moment after it loads).
+const SOUND_CARD_AFTER: Duration = Duration::from_millis(700);
+/// The picture keeps at least this much width when the playlist panel is open.
+const PICTURE_MIN_WIDTH: f32 = 240.0;
 
 /// "Previous" restarts the playing file when it is further in than this many seconds.
 const PREVIOUS_RESTARTS_AFTER: f64 = 3.0;
@@ -78,18 +103,6 @@ const PREVIOUS_RESTARTS_AFTER: f64 = 3.0;
 const VOLUME_STEP: f64 = 5.0;
 
 type SubtitleLookup = (Receiver<Option<PathBuf>>, String);
-
-/// The "Find subtitles online" window and what it is waiting for.
-enum Online {
-    Closed,
-    /// Asking for the SubDL key.
-    Key,
-    /// Asked once: waiting for the user to agree to send the file name to SubDL.
-    Consent,
-    Searching(Receiver<Result<Vec<Hit>, String>>, PathBuf),
-    Results(Vec<Hit>, PathBuf),
-    Downloading(Receiver<Result<PathBuf, String>>),
-}
 
 type FolderScan = (Receiver<Vec<PathBuf>>, Vec<PathBuf>, Option<PathBuf>, bool);
 
@@ -99,9 +112,19 @@ pub struct App {
     notice: Option<String>,
     /// Receives the files chosen in the open/add dialog (`None` = cancelled).
     dialog: Option<Receiver<(DialogKind, Option<Vec<PathBuf>>)>>,
-    controls: controls::ControlsState,
+    bar: bar::BarState,
+    /// The page of the popover that is open (`None` = no popover).
+    popover: Option<Page>,
     playlist: Playlist,
     show_playlist: bool,
+    /// The list the playlist panel shows.
+    tab: Tab,
+    /// The user's own theme files.
+    themes: themes::Themes,
+    /// The name of the theme in use.
+    theme_name: String,
+    /// Why the chosen theme was not loaded at the start, until the user has read it.
+    theme_problem: Option<String>,
     settings: Settings,
     /// Writes `settings` on its own thread (None when there is no place to store them).
     saver: Option<Saver>,
@@ -113,6 +136,8 @@ pub struct App {
     resume_guard: Option<f64>,
     /// The file being opened; if opening fails it leaves the recent list again.
     opening: Option<String>,
+    /// The last file asked for, when it could not be opened: the playlist must not call it playing.
+    failed: Option<String>,
     /// The file that has finished loading (positions are only remembered for it).
     loaded_file: Option<String>,
     last_position_save: Instant,
@@ -127,6 +152,8 @@ pub struct App {
     /// Files just dropped on the window while a playlist exists: waiting for "add or replace?".
     /// (the files, a subtitle file dropped with them).
     pending_drop: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// "Clear history" was pressed: waiting for a yes, because it cannot be undone.
+    asking_clear: bool,
     /// A folder scan running on a worker thread: result, files dropped with it, subtitle, shift.
     scan: Option<FolderScan>,
     /// Looking for a subtitle beside the video that just loaded (worker thread), and for which file.
@@ -137,6 +164,14 @@ pub struct App {
     updates: updates::Updates,
     /// What is typed into the SubDL key box.
     key_input: String,
+    /// The key box has been given the keyboard (once, when it appears).
+    key_asked: bool,
+    /// When the playing file finished loading.
+    loaded_at: Option<Instant>,
+    /// Mouse-wheel movement over the picture that has not added up to a whole notch yet.
+    wheel: f32,
+    /// When the picture was last clicked.
+    picture_click: Option<Instant>,
     /// The keyboard's media keys and the Windows media box (`None` where there is none).
     media_keys: Option<MediaKeys>,
     /// Files that later copies of the program hand over (see `instance.rs`).
@@ -184,6 +219,19 @@ enum DialogKind {
     Subtitle,
 }
 
+/// How far the mouse wheel was turned since the last frame, in notches. A touchpad gives parts of one.
+fn wheel_notches(ctx: &egui::Context) -> f32 {
+    let line = ctx.options(|options| options.input_options.line_scroll_speed).max(1.0);
+    ctx.input(|i| {
+        let turned = i.raw.events.iter().map(|event| match event {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => delta.y / line,
+            egui::Event::MouseWheel { delta, .. } => delta.y,
+            _ => 0.0,
+        });
+        turned.sum()
+    })
+}
+
 impl App {
     /// `files` are the paths given on the command line (empty when started normally).
     pub fn new(
@@ -195,7 +243,6 @@ impl App {
         loaded: Option<settings::Loaded>,
         primary: crate::instance::Primary,
     ) -> Self {
-        theme::apply(ctx);
         // Any seed will do for shuffling; the clock gives a different order every run.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -204,18 +251,34 @@ impl App {
             Some(l) => (l.settings, l.saving_allowed, l.problem),
             None => (Settings::default(), false, None),
         };
+        // The look: the typeface, and the theme that was chosen. A theme file that has gone or
+        // cannot be used any more is said so, and the app looks as it does when new.
+        theme::install_fonts(ctx);
+        let themes = themes::Themes::new(config.as_deref());
+        let mut theme_problem = None;
+        let (theme_name, colors) = themes.load(&settings.theme).unwrap_or_else(|why| {
+            theme_problem = Some(format!("\u{201c}{}\u{201d} cannot be used: {why}. Midnight is shown instead.", settings.theme));
+            ("Midnight".to_owned(), theme::MIDNIGHT)
+        });
+        theme::apply(ctx, &colors);
         let mut app = Self {
             player,
             notice: problem,
             dialog: None,
-            controls: controls::ControlsState::default(),
+            bar: bar::BarState::default(),
+            popover: None,
             playlist: Playlist::new(seed),
             show_playlist: files.len() > 1,
+            tab: Tab::default(),
+            themes,
+            theme_name,
+            theme_problem,
             // Never write over a settings file that could not be read (see `settings::load`).
             saver: config.filter(|_| saving_allowed).map(Saver::start),
             pending_resume: None,
             resume_guard: None,
             opening: None,
+            failed: None,
             loaded_file: None,
             last_position_save: Instant::now(),
             audio: Vec::new(),
@@ -235,12 +298,17 @@ impl App {
             shown_title: String::new(),
             window_changed_at: None,
             pending_drop: None,
+            asking_clear: false,
             scan: None,
             subtitle_lookup: None,
             preview_texture: None,
             online: Online::Closed,
             updates: updates::Updates::new(),
             key_input: String::new(),
+            key_asked: false,
+            loaded_at: None,
+            wheel: 0.0,
+            picture_click: None,
             media_keys,
             instance: Some(primary.listen({
                 let ctx = ctx.clone();
@@ -317,9 +385,13 @@ impl App {
     /// picked this file (it goes into the recent list), false for the playlist moving on by itself.
     fn play(&mut self, path: &Path, chosen: bool) {
         self.notice = None;
+        self.failed = None;
+        self.asking_clear = false;
         self.finished = false;
         self.hold.new_file();
         self.extras.section_start = None;
+        // What is known about the picture belongs to the file we are leaving.
+        self.loaded_at = None;
         // Keep where the file we are leaving was, before the numbers change.
         self.remember_position(true);
         if self.player.is_ok() {
@@ -337,7 +409,7 @@ impl App {
                 // At the end of a file libmpv pauses (`keep-open`) and stays paused for the next one.
                 Ok(()) => {
                     player.play();
-                    // The A key may have filled the screen for the last file only.
+                    // The A key may have filled the window for the last file only.
                     player.set_fill(self.settings.fill);
                 }
                 Err(error) => {
@@ -347,9 +419,11 @@ impl App {
                     // Any other error is about the player, not the file: a libmpv that cannot be used.
                     if let Some(name) = self.opening.take()
                         && matches!(error, PlayerError::OpenFailed(_))
-                        && self.settings.remove_recent(&name)
                     {
-                        self.persist();
+                        if self.settings.remove_recent(&name) {
+                            self.persist();
+                        }
+                        self.failed = Some(name);
                     }
                 }
             }
@@ -392,10 +466,11 @@ impl App {
         self.dialog = Some(rx);
     }
 
-    /// While the pointer is on the seek bar: asks the player for a picture of that moment and shows
-    /// it above the bar with the time (the time alone until the first picture is ready).
+    /// While the pointer is on the seek line: asks the player for a picture of that moment and shows
+    /// it above the line with the time and the chapter (those alone until the first picture is ready).
     fn seek_preview(&mut self, ctx: &egui::Context) {
-        let Some(hover) = self.controls.hover.take() else { return };
+        const PICTURE_WIDTH: f32 = 190.0;
+        let Some(hover) = self.bar.hover else { return };
         let mut size = None;
         let mut chapter = None;
         if let Ok(player) = &mut self.player {
@@ -415,183 +490,42 @@ impl App {
                 }
             }
         }
-        let width = size.map_or(if chapter.is_some() { 160.0 } else { 70.0 }, |s| s.x) + 16.0;
+        let c = theme::colors(ctx);
+        // The time, and after it the chapter in a quieter colour, on one line.
+        let mut job = egui::text::LayoutJob::default();
+        let format = |color| egui::TextFormat { font_id: theme::Text::Caption.regular(), color, ..Default::default() };
+        job.append(&bar::format_time(hover.seconds), 0.0, format(c.text));
+        if let Some(name) = &chapter {
+            job.append(&format!("  \u{b7}  {name}"), 0.0, format(c.text_2));
+        }
+        job.wrap = egui::text::TextWrapping { max_width: PICTURE_WIDTH - 2.0 * S2, max_rows: 1, break_anywhere: true, ..Default::default() };
+        let words = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        // As wide as the player's picture is shown, however large it comes.
+        let picture = size.filter(|s| s.x > 0.0 && s.y > 0.0).map(|s| egui::vec2(PICTURE_WIDTH, (PICTURE_WIDTH * s.y / s.x).clamp(60.0, 150.0)));
+        let texture = picture.and_then(|size| self.preview_texture.as_ref().map(|(_, texture)| (texture.id(), size)));
+        let inner_width = if texture.is_some() { PICTURE_WIDTH } else { words.size().x + 2.0 * S2 };
+        let width = inner_width + 8.0;
         let screen = ctx.content_rect();
-        let x = hover.x.clamp(screen.left() + width / 2.0, (screen.right() - width / 2.0).max(screen.left() + width / 2.0));
-        let texture = size.and_then(|s| self.preview_texture.as_ref().map(|(_, t)| (t, s)));
-        egui::Area::new(egui::Id::NULL.with("seek_preview"))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .pivot(egui::Align2::CENTER_BOTTOM)
-            .fixed_pos(egui::pos2(x, hover.bar_top - 6.0))
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        if let Some((texture, size)) = texture {
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(texture.id(), size)));
-                        }
-                        ui.label(controls::format_time(hover.seconds));
-                        if let Some(name) = &chapter {
-                            ui.add(egui::Label::new(name).truncate());
-                        }
-                    });
-                });
+        let x = hover.x.clamp(screen.left() + S2 + width / 2.0, (screen.right() - S2 - width / 2.0).max(screen.left() + S2 + width / 2.0));
+        let id = egui::Id::unique("seek_preview");
+        let before = ctx.memory(|memory| memory.area_rect(id)).map(|rect| rect.size());
+        let area = egui::Area::new(id).order(egui::Order::Tooltip).interactable(false).fade_in(false).pivot(egui::Align2::CENTER_BOTTOM);
+        let shown = area.fixed_pos(egui::pos2(x, hover.bar_top - 6.0)).show(ctx, |ui| {
+            let frame = egui::Frame::new().fill(c.surface).stroke(egui::Stroke::new(1.0, c.line)).corner_radius(egui::CornerRadius::same(11)).inner_margin(3.0);
+            frame.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                if let Some((texture, size)) = texture {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(texture, size)).corner_radius(egui::CornerRadius::same(8)));
+                }
+                let height = if texture.is_some() { 30.0 } else { 24.0 };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(inner_width, height), egui::Sense::hover());
+                widgets::put(ui.painter(), rect.center(), egui::Align2::CENTER_CENTER, words);
             });
-    }
-
-    /// Looks for subtitles for `video` on a worker thread (only ever after the user asked).
-    fn start_online_search(&mut self, ctx: &egui::Context, video: PathBuf) {
-        let key = self.settings.subdl_key.clone();
-        if key.is_empty() {
-            return;
-        }
-        let name = video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let language = self.settings.online_language.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(online::search(&key, &name, &language));
-            ctx.request_repaint();
         });
-        self.online = Online::Searching(rx, video);
-    }
-
-    /// Downloads result `index` and saves it next to the video (worker thread).
-    fn start_online_download(&mut self, ctx: &egui::Context, index: usize) {
-        let Online::Results(hits, video) = &self.online else { return };
-        let Some(hit) = hits.get(index) else { return };
-        let (url, video) = (hit.url.clone(), video.clone());
-        let language = self.settings.online_language.clone();
-        let key = self.settings.subdl_key.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            // For a series episode: the season and episode, to take the right file out of a season pack.
-            let want = video.file_name().and_then(|n| online::guess_title(&n.to_string_lossy())).and_then(|g| g.episode);
-            let result = online::download(&url, want, Some(&key)).and_then(|(extension, data)| {
-                let path = online::output_path(&video, &language, &extension);
-                std::fs::write(&path, data)
-                    .map(|()| path)
-                    .map_err(|_| "Could not save the subtitle next to the video (is the folder read-only?).".to_owned())
-            });
-            let _ = tx.send(result);
+        // Its size changed (the picture arrived): it was laid out for the old one, so look again.
+        if before != Some(shown.response.rect.size()) {
             ctx.request_repaint();
-        });
-        self.online = Online::Downloading(rx);
-    }
-
-    /// Picks up the answer of the online search or download, if it has come.
-    fn poll_online(&mut self) -> Option<Action> {
-        match &self.online {
-            Online::Searching(rx, video) => match rx.try_recv() {
-                Ok(Ok(hits)) => {
-                    let video = video.clone();
-                    self.online = Online::Results(hits, video);
-                }
-                Ok(Err(text)) => {
-                    self.notice = Some(text);
-                    self.online = Online::Closed;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.online = Online::Closed,
-            },
-            Online::Downloading(rx) => match rx.try_recv() {
-                Ok(Ok(path)) => {
-                    self.online = Online::Closed;
-                    return Some(Action::LoadSubtitle(path));
-                }
-                Ok(Err(text)) => {
-                    self.notice = Some(text);
-                    self.online = Online::Closed;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.online = Online::Closed,
-            },
-            _ => {}
         }
-        None
-    }
-
-    /// The "Find subtitles online" window.
-    fn online_window(&mut self, ctx: &egui::Context) -> Vec<Action> {
-        let mut actions = Vec::new();
-        if matches!(self.online, Online::Closed) {
-            return actions;
-        }
-        egui::Window::new("Find subtitles online")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| match &self.online {
-                Online::Closed => {}
-                Online::Key => {
-                    ui.label("Online subtitle search needs a free SubDL key. Make one in your account on subdl.com,");
-                    ui.label("then paste it here. It is kept in your settings file on this PC.");
-                    let field = egui::TextEdit::singleline(&mut self.key_input).password(true).hint_text("SubDL key");
-                    let entered = ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || entered {
-                            actions.push(Action::OnlineKeySave);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            actions.push(Action::OnlineClose);
-                        }
-                    });
-                }
-                Online::Consent => {
-                    ui.label("To find subtitles, rust-vp sends the name of the video file (not the video)");
-                    ui.label("and the language you pick to SubDL (subdl.com), which also sees your internet address.");
-                    ui.label("Nothing is sent unless you use this menu entry. Subtitles are saved next to the video.");
-                    ui.horizontal(|ui| {
-                        if ui.button("OK, go ahead").clicked() {
-                            actions.push(Action::OnlineAgree);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            actions.push(Action::OnlineClose);
-                        }
-                    });
-                }
-                Online::Searching(..) | Online::Downloading(_) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(if matches!(self.online, Online::Searching(..)) { "Searching..." } else { "Downloading..." });
-                    });
-                }
-                Online::Results(hits, _) => {
-                    let current = self.settings.online_language.as_str();
-                    let shown = online::LANGUAGES.iter().find(|(code, _)| *code == current).map_or(current, |(_, name)| *name);
-                    ui.horizontal(|ui| {
-                        ui.label("Language:");
-                        egui::ComboBox::from_id_salt("online_language").selected_text(shown).show_ui(ui, |ui| {
-                            for (code, name) in online::LANGUAGES {
-                                if ui.selectable_label(*code == current, *name).clicked() && *code != current {
-                                    actions.push(Action::OnlineLanguage((*code).to_owned()));
-                                }
-                            }
-                        });
-                    });
-                    ui.separator();
-                    if hits.is_empty() {
-                        ui.label("No subtitles found for this file name in that language.");
-                    }
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for (index, hit) in hits.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                if ui.button("Use").clicked() {
-                                    actions.push(Action::OnlineUse(index));
-                                }
-                                let hearing = if hit.hearing_impaired { " [HI]" } else { "" };
-                                ui.label(format!("{:.0}%  {}{}", hit.score * 100.0, hit.release, hearing));
-                            });
-                        }
-                    });
-                    ui.separator();
-                    if ui.button("Close").clicked() {
-                        actions.push(Action::OnlineClose);
-                    }
-                }
-            });
-        actions
     }
 
     /// Files handed over by a second copy of the program: they play in this window, which comes to the front.
@@ -673,6 +607,7 @@ impl App {
                             if self.settings.remove_recent(&name) {
                                 settings_changed = true;
                             }
+                            self.failed = Some(name);
                         }
                     }
                     PlayerEvent::FileLoaded => file_loaded = true,
@@ -685,7 +620,7 @@ impl App {
             }
             self.hardware = player.hardware_decoder();
             if let Some(folder) = player.take_saved_picture().as_deref().and_then(Path::parent) {
-                self.extras.say(format!("Picture saved in {}", folder.display()));
+                self.extras.say(Icon::Camera, format!("Picture saved in {}", folder.display()));
             }
         }
         if settings_changed {
@@ -695,6 +630,7 @@ impl App {
             self.notice = None;
             self.opening = None;
             self.audio_auto = true;
+            self.loaded_at = Some(Instant::now());
             self.extras.section_start = None;
             if let Ok(player) = &mut self.player {
                 self.loaded_file = player.state().file.map(|f| f.to_string_lossy().into_owned());
@@ -861,10 +797,57 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // Window-level actions work even when the player failed to start.
         match action {
+            // Esc closes what lies on top first: the small window, then a popover.
+            Action::ExitFullscreen if !matches!(self.online, Online::Closed) => {
+                self.online = Online::Closed;
+                return;
+            }
+            Action::ExitFullscreen if self.popover.is_some() => {
+                self.popover = None;
+                return;
+            }
             // From the mini player, F goes to fullscreen and Esc or T go back.
             Action::ToggleFullscreen if self.mini.is_on() => return self.leave_mini(ctx, true),
             Action::ToggleMini | Action::ExitFullscreen if self.mini.is_on() => return self.leave_mini(ctx, false),
-            Action::ToggleMini => return self.mini.enter(&ctx.input(|i| i.viewport().clone())),
+            Action::ToggleMini => {
+                // The mini player has no room for a popover or for the small window (a download
+                // that is under way still ends by itself).
+                self.popover = None;
+                if !matches!(self.online, Online::Downloading(_)) {
+                    self.online = Online::Closed;
+                }
+                return self.mini.enter(&ctx.input(|i| i.viewport().clone()));
+            }
+            // Nor is one shown there: it must not wait, unseen, for the window to grow again.
+            Action::ShowPage(Some(_)) if self.mini.is_on() => return,
+            Action::ShowPage(page) => {
+                // The themes folder is read when its page is turned to, not before.
+                if page == Some(Page::Theme) && self.popover != page {
+                    self.themes.refresh(ctx);
+                }
+                self.popover = page;
+                return;
+            }
+            Action::ShowTab(tab) => {
+                self.tab = tab;
+                return;
+            }
+            Action::SetTheme(id) => {
+                // Only a theme the Theme page has listed: its colours are known, nothing is read here.
+                if let Some((name, colors)) = self.themes.known(&id) {
+                    theme::apply(ctx, &colors);
+                    self.theme_name = name;
+                    self.theme_problem = None;
+                    self.settings.theme = id;
+                    self.persist();
+                }
+                return;
+            }
+            Action::OpenThemesFolder => return self.themes.open_folder(ctx),
+            Action::DismissNotice => {
+                self.notice = None;
+                return;
+            }
             Action::ToggleFullscreen => return Self::set_fullscreen(ctx, !Self::is_fullscreen(ctx)),
             Action::ExitFullscreen => {
                 if Self::is_fullscreen(ctx) {
@@ -877,6 +860,7 @@ impl App {
                 // Only for the video that is playing.
                 if let Some(video) = self.loaded_file.as_deref().map(PathBuf::from) {
                     if self.settings.subdl_key.is_empty() {
+                        self.key_asked = false;
                         self.online = Online::Key;
                     } else if self.settings.online_subtitles {
                         self.start_online_search(ctx, video);
@@ -888,6 +872,7 @@ impl App {
             }
             Action::OnlineKey => {
                 self.key_input.clear();
+                self.key_asked = false;
                 self.online = Online::Key;
                 return;
             }
@@ -936,8 +921,9 @@ impl App {
                     let _ = tx.send(media::scan_folders(&folders));
                     ctx2.request_repaint();
                 });
+                // A strip says that the folder is being read, for as long as that takes.
                 self.scan = Some((rx, files, subtitle, shift));
-                self.notice = Some("Looking for videos in the folder...".to_owned());
+                self.notice = None;
                 return;
             }
             Action::Dropped { files, subtitle, shift, .. } => {
@@ -1069,6 +1055,15 @@ impl App {
                 return ctx.request_repaint();
             }
             Action::ClearHistory => {
+                self.asking_clear = true;
+                return;
+            }
+            Action::ClearHistoryNo => {
+                self.asking_clear = false;
+                return;
+            }
+            Action::ClearHistoryYes => {
+                self.asking_clear = false;
                 self.settings.clear_history();
                 return self.persist();
             }
@@ -1076,12 +1071,14 @@ impl App {
                 let on = !self.playlist.shuffle();
                 self.playlist.set_shuffle(on);
                 self.settings.shuffle = on;
+                self.extras.say(Icon::Shuffle, if on { "Shuffle on" } else { "Shuffle off" });
                 return self.persist();
             }
             Action::CycleRepeat => {
                 let next = self.playlist.repeat().cycle();
                 self.playlist.set_repeat(next);
                 self.settings.repeat = next;
+                self.extras.say(if next == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, next.label());
                 return self.persist();
             }
             Action::ToggleUpdateCheck => {
@@ -1126,9 +1123,7 @@ impl App {
                 player.set_subtitle_delay(actions::step_tenths(player.state().subtitle_delay, delta));
             }
             Action::SubtitleDelayReset => player.set_subtitle_delay(0.0),
-            Action::SubtitleScaleBy(delta) => {
-                player.set_subtitle_scale(actions::step_tenths(player.state().subtitle_scale, delta));
-            }
+            Action::SetSubtitleScale(scale) => player.set_subtitle_scale(scale.clamp(SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX)),
             Action::SubtitleScaleReset => player.set_subtitle_scale(1.0),
             Action::StepSpeed(faster) => {
                 self.hold.speed_chosen();
@@ -1143,14 +1138,21 @@ impl App {
                 self.notice = Some("Open a video first.".to_owned());
             }
             Action::TogglePause | Action::Stop | Action::SeekTo(_) | Action::SeekBy(_) => {}
-            Action::SetVolume(percent) => player.set_volume(percent.clamp(VOLUME_MIN, VOLUME_MAX)),
+            // The bar has no room for the number: it shows over the picture for a moment.
+            Action::SetVolume(percent) => {
+                let volume = percent.clamp(VOLUME_MIN, VOLUME_MAX);
+                player.set_volume(volume);
+                self.extras.say(Icon::Volume, format!("Volume {volume:.0}%"));
+            }
             Action::VolumeBy(delta) => {
-                let volume = player.state().volume;
-                player.set_volume((volume + delta).clamp(VOLUME_MIN, VOLUME_MAX));
+                let volume = (player.state().volume + delta).clamp(VOLUME_MIN, VOLUME_MAX);
+                player.set_volume(volume);
+                self.extras.say(Icon::Volume, format!("Volume {volume:.0}%"));
             }
             Action::ToggleMute => {
-                let muted = player.state().muted;
-                player.set_muted(!muted);
+                let muted = !player.state().muted;
+                player.set_muted(muted);
+                self.extras.say(if muted { Icon::Mute } else { Icon::Volume }, if muted { "Muted" } else { "Sound on" });
             }
             // Handled above, before the player is needed: listing them keeps this match checked by
             // the compiler when a new action is added.
@@ -1173,11 +1175,18 @@ impl App {
             | Action::MoveItem { .. }
             | Action::ClearPlaylist
             | Action::ClearHistory
+            | Action::ClearHistoryYes
+            | Action::ClearHistoryNo
             | Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::ToggleNextInFolder
             | Action::SetSleep(_)
             | Action::TogglePlaylistPanel
+            | Action::ShowTab(_)
+            | Action::ShowPage(_)
+            | Action::SetTheme(_)
+            | Action::OpenThemesFolder
+            | Action::DismissNotice
             | Action::Dropped { .. }
             | Action::DropAdd
             | Action::DropReplace
@@ -1240,6 +1249,87 @@ impl App {
         self.media_keys = None;
         self.instance = None; // gives the place back to the next copy
         self.player = Err(PlayerError::NoGlContext); // placeholder: the window is closing
+    }
+
+    /// The strips above the picture, from the top of `rest` down: what went wrong, a folder being
+    /// read, the question after a drop, news of a new version.
+    fn strips(&mut self, ui: &mut egui::Ui, rest: &mut egui::Rect, floating: bool, mini: bool) -> Vec<Action> {
+        use strips::{Strip, Tone};
+        let mut actions = Vec::new();
+        // What stopped the player from starting cannot be put away: nothing works without it.
+        if let Err(error) = &self.player {
+            let text = format!("{error}.");
+            let strip = Strip { icon: Icon::Warning, tone: Tone::Problem, strong: "Nothing can be played:", text: &text, buttons: &[], close: None };
+            strips::show(ui, "strip_player", rest, &strip);
+        }
+        if let Some(text) = self.notice.clone() {
+            let strip = Strip { icon: Icon::Warning, tone: Tone::Problem, strong: "", text: &text, buttons: &[], close: Some("Close") };
+            if strips::show(ui, "strip_notice", rest, &strip).close {
+                actions.push(Action::DismissNotice);
+            }
+        }
+        // Not `notice`: that one goes away as soon as a file plays, and this is not about a file.
+        if let Some(text) = self.theme_problem.clone() {
+            // The mini player has no room for the page with the themes.
+            let buttons: &[(&str, bool)] = if mini { &[] } else { &[("Pick a theme", false)] };
+            let strip = Strip { icon: Icon::Theme, tone: Tone::Plain, strong: "The theme was not loaded.", text: &text, buttons, close: Some("Close") };
+            let clicks = strips::show(ui, "strip_theme", rest, &strip);
+            if clicks.button.is_some() {
+                actions.push(Action::ShowPage(Some(Page::Theme)));
+            }
+            if clicks.button.is_some() || clicks.close {
+                self.theme_problem = None;
+            }
+        }
+        if self.scan.is_some() {
+            let strip = Strip { icon: Icon::Search, tone: Tone::Plain, strong: "", text: "Looking for videos in the folder\u{2026}", buttons: &[], close: None };
+            strips::show(ui, "strip_scan", rest, &strip);
+        }
+        if let Some((files, _)) = &self.pending_drop {
+            let text = format!("{} dropped. Add to the playlist, or play instead of it?", playlist_panel::count_words(files.len()));
+            let buttons = [("Add to playlist", true), ("Replace playlist", false)];
+            let strip = Strip { icon: Icon::Open, tone: Tone::Plain, strong: "", text: &text, buttons: &buttons, close: Some("Cancel") };
+            let clicks = strips::show(ui, "strip_drop", rest, &strip);
+            match clicks.button {
+                Some(0) => actions.push(Action::DropAdd),
+                Some(_) => actions.push(Action::DropReplace),
+                None if clicks.close => actions.push(Action::DropCancel),
+                None => {}
+            }
+        }
+        if self.asking_clear {
+            let text = "Forget the recent files and where each one was left off? This cannot be undone.";
+            let buttons = [("Clear history", false), ("Keep", true)];
+            let strip = Strip { icon: Icon::Warning, tone: Tone::Plain, strong: "", text, buttons: &buttons, close: None };
+            match strips::show(ui, "strip_clear", rest, &strip).button {
+                Some(0) => actions.push(Action::ClearHistoryYes),
+                Some(_) => actions.push(Action::ClearHistoryNo),
+                None => {}
+            }
+        }
+        // News can wait until the picture is not all there is, unless the user asked for it.
+        if let Some(note) = self.updates.note().filter(|note| !floating || (note.wanted && !self.mini.is_on())) {
+            let mut buttons = Vec::new();
+            let mut answers = Vec::new();
+            if let Some(words) = note.install {
+                buttons.push((words, true));
+                answers.push(Action::UpdateNow);
+            }
+            if note.offer {
+                buttons.push(("Open the release page", note.install.is_none()));
+                answers.push(Action::OpenReleasePage);
+            }
+            let close = Some(if note.running { "Cancel" } else { "Close" });
+            let strip = Strip { icon: Icon::Update, tone: Tone::News, strong: &note.strong, text: note.text, buttons: &buttons, close };
+            let clicks = strips::show(ui, "strip_update", rest, &strip);
+            if let Some(index) = clicks.button {
+                actions.push(answers.swap_remove(index));
+            }
+            if clicks.close {
+                actions.push(Action::DismissUpdate);
+            }
+        }
+        actions
     }
 
     /// Shows the whole window once, and does what the user asked for.
@@ -1313,159 +1403,186 @@ impl App {
         if self.updates.poll(&mut self.settings) {
             self.persist();
         }
+        if let Some(problem) = self.themes.poll() {
+            self.notice = Some(problem);
+        }
 
         // Also a paused film, and the playlist, which is not kept: closing would lose the user's place.
         let in_use = state.as_ref().is_some_and(|st| st.file.is_some()) || !self.playlist.is_empty();
         self.updates.poll_download(&ctx, in_use);
 
-        // Notice bar above the picture, so errors never cover the video.
-        let startup_error = self.player.as_ref().err().map(ToString::to_string);
-        if let Some(text) = startup_error.or_else(|| self.notice.clone()) {
-            egui::Panel::top("notice").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(egui::Color32::from_rgb(235, 110, 110), &text);
-                    if self.player.is_ok() && ui.small_button("Dismiss").clicked() {
-                        self.notice = None;
-                    }
-                });
-            });
-        }
-
-        if let Some((files, _)) = &self.pending_drop {
-            egui::Panel::top("drop").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} dropped:", if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) }));
-                    if ui.button("Add to playlist").clicked() {
-                        pending.push(Action::DropAdd);
-                    }
-                    if ui.button("Replace playlist").clicked() {
-                        pending.push(Action::DropReplace);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        pending.push(Action::DropCancel);
-                    }
-                });
-            });
-        }
-        pending.extend(self.online_window(&ctx));
         let fullscreen = Self::is_fullscreen(&ctx);
-        // Fullscreen: the controls float over the picture, shown while the mouse moves, while it
-        // is near the bottom edge, or while a menu is open.
         let mini = self.mini.is_on();
-        // The mini player floats its controls the same way, but only while the pointer is on it.
+        // In fullscreen and in the mini player the bar floats over the picture, and hides.
         let floating = fullscreen || mini;
-        if !floating {
-            pending.extend(self.updates.bar(ui));
-        }
+        let loaded = state.as_ref().is_some_and(|st| st.file.is_some());
+
+        // The window from the top: strips, so that errors never cover the picture...
+        let full = ctx.content_rect();
+        let mut rest = full;
+        pending.extend(self.strips(ui, &mut rest, floating, mini));
+        pending.extend(self.online_window(&ctx));
+
+        // ...and at the bottom the bar. Floating, it shows while the mouse moves, while it is near
+        // the bottom edge, or while something is open; in the mini player only while the pointer is on it.
         let zone = if mini { MINI_BOTTOM_ZONE } else { FULLSCREEN_BOTTOM_ZONE };
-        let near_bottom = pointer.is_some_and(|p| p.y > ctx.content_rect().bottom() - zone);
+        let near_bottom = pointer.is_some_and(|p| p.y > full.bottom() - zone);
         let recently_moved = self.last_pointer_move.elapsed() < FULLSCREEN_IDLE && (!mini || pointer.is_some());
-        let controls_visible = !floating || near_bottom || ctx.any_popup_open() || recently_moved;
-        let chapters: &[Chapter] = self.player.as_ref().map_or(&[], Player::chapters);
-        self.controls.chapter_marks = chapters.iter().map(|c| c.start).collect();
-        let section = state.as_ref().and_then(|st| st.loop_range).map(|(a, b)| vec![a, b]);
-        self.controls.section_marks = section.unwrap_or_else(|| self.extras.section_start.into_iter().collect());
-        if floating {
-            if controls_visible {
-                // Look again when the idle time is up, even if nothing else wakes the window.
-                ctx.request_repaint_after(FULLSCREEN_IDLE);
-                let width = ctx.content_rect().width();
-                egui::Area::new(egui::Id::unique("fullscreen_controls"))
-                    .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(0.0, 0.0))
-                    .order(egui::Order::Foreground)
-                    .show(&ctx, |ui| {
-                        egui::Frame::new().fill(egui::Color32::from_black_alpha(215)).inner_margin(8.0).show(ui, |ui| {
-                            ui.set_width(width - 16.0);
-                            if mini {
-                                pending.extend(controls::show_mini(ui, state.as_ref(), &mut self.controls));
-                                return;
-                            }
-                            pending.extend(self.updates.row(ui));
-                            let info = controls::PlaylistInfo {
-                                has_items: !self.playlist.is_empty(),
-                                shuffle: self.playlist.shuffle(),
-                                repeat: self.playlist.repeat(),
-                                next_in_folder: self.settings.next_in_folder,
-                                sleep: self.sleep,
-                                panel_open: self.show_playlist,
-                                update_check: self.settings.update_check,
-                                recent: &self.settings.recent,
-                                audio_auto: self.audio_auto,
-                                audio: &self.audio,
-                                subtitles: &self.subtitles,
-                                hardware: self.hardware.as_deref(),
-                                chapters,
-                                section_start: self.extras.section_start,
-                            };
-                            pending.extend(controls::show(ui, state.as_ref(), &mut self.controls, &info));
-                        });
-                    });
-            } else {
-                // Idle: hide the mouse pointer too, like a cinema.
-                ctx.set_cursor_icon(egui::CursorIcon::None);
-            }
-        }
+        let something_open = self.popover.is_some() || !matches!(self.online, Online::Closed) || ctx.any_popup_open();
+        let controls_visible = !floating || near_bottom || something_open || recently_moved;
+        self.bar.chapter_marks = self.player.as_ref().map_or(&[][..], Player::chapters).iter().map(|c| c.start).collect();
+        self.bar.section = match state.as_ref().and_then(|st| st.loop_range) {
+            Some((start, end)) => Some((start, Some(end))),
+            None => self.extras.section_start.map(|start| (start, None)),
+        };
+        let bar_rect = bar::place(rest, mini);
+        let bar_info = bar::BarInfo {
+            state: state.as_ref(),
+            has_list: self.playlist.items().len() > 1,
+            page: self.popover,
+            panel_open: self.show_playlist,
+            subtitles_on: self.subtitles.iter().any(|track| track.selected),
+            sleep: self.sleep,
+            fullscreen,
+        };
+        // Where popovers hang from.
+        let mut bar_top = rest.bottom();
         if !floating {
-            egui::Panel::bottom("controls")
-                .resizable(false)
-                .show(ui, |ui| {
-                    let info = controls::PlaylistInfo {
-                        has_items: !self.playlist.is_empty(),
-                        shuffle: self.playlist.shuffle(),
-                        repeat: self.playlist.repeat(),
-                                next_in_folder: self.settings.next_in_folder,
-                                sleep: self.sleep,
-                        panel_open: self.show_playlist,
-                        update_check: self.settings.update_check,
-                        recent: &self.settings.recent,
-                        audio_auto: self.audio_auto,
-                        audio: &self.audio,
-                        subtitles: &self.subtitles,
-                        hardware: self.hardware.as_deref(),
-                        chapters,
-                        section_start: self.extras.section_start,
-                    };
-                    pending.extend(controls::show(ui, state.as_ref(), &mut self.controls, &info));
-                });
-            if self.show_playlist {
-                egui::Panel::right("playlist")
-                    .default_size(300.0)
-                    .size_range(220.0..=450.0)
-                    .show(ui, |ui| pending.extend(playlist_panel::show(ui, &self.playlist)));
+            pending.extend(bar::show(ui, bar_rect, &bar_info, &mut self.bar));
+            rest.max.y = bar_rect.top();
+            bar_top = bar_rect.top();
+            if self.show_playlist && rest.width() >= PICTURE_MIN_WIDTH + PANEL_W {
+                let panel = egui::Rect::from_min_max(egui::pos2(rest.right() - PANEL_W, rest.top()), rest.max);
+                rest.max.x = panel.left();
+                let panel_info = playlist_panel::PanelInfo {
+                    playlist: &self.playlist,
+                    failed: self.failed.as_deref(),
+                    tab: self.tab,
+                    recent: &self.settings.recent,
+                    resume: &self.settings.resume,
+                    next_in_folder: self.settings.next_in_folder,
+                    can_play: self.player.is_ok(),
+                };
+                pending.extend(playlist_panel::show(ui, panel, &panel_info));
             }
-        } else if !controls_visible {
-            // Controls hidden (fullscreen): a half-finished seek drag must not fire later.
-            self.controls.seek_preview = None;
+        } else if controls_visible {
+            // Look again when the idle time is up, even if nothing else wakes the window.
+            ctx.request_repaint_after(FULLSCREEN_IDLE);
+            bar_top = bar_rect.top();
+            let area = egui::Area::new(egui::Id::unique("floating_bar")).order(egui::Order::Foreground).fade_in(false).fixed_pos(bar_rect.min);
+            area.show(&ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(bar_rect.size(), egui::Sense::hover());
+                pending.extend(if mini { bar::show_mini(ui, rect, state.as_ref(), &mut self.bar) } else { bar::show(ui, rect, &bar_info, &mut self.bar) });
+            });
+        } else {
+            // Idle: hide the mouse pointer too, like a cinema. A half-finished seek drag must not fire later.
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            self.bar.seek_preview = None;
+            self.bar.hover = None;
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::BLACK)).show(ui, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            if let Ok(player) = &mut self.player {
-                player.paint(ui, rect);
+        // The picture takes what is left.
+        let picture = rest;
+        let dragging = ctx.input(|i| i.raw.hovered_files.len());
+        // A file with sound only has been playing for a moment: its name shows, not plain black.
+        let sound_only = dragging == 0
+            && state.as_ref().is_some_and(|st| st.file.is_some() && st.video_size.is_none())
+            && self.loaded_at.is_some_and(|since| match SOUND_CARD_AFTER.checked_sub(since.elapsed()) {
+                Some(wait) => {
+                    ctx.request_repaint_after(wait);
+                    false
+                }
+                None => true,
+            });
+        // The video is a window of its own above everything drawn here. For sound it has nothing
+        // to show (Windows paints it grey), so it goes just outside the program's window and the
+        // name is drawn where it was. A card floating over it would do too, but would keep the
+        // window redrawing.
+        let video = if sound_only { egui::Rect::from_min_size(full.min - egui::Vec2::splat(2.0 * S2), egui::Vec2::splat(S2)) } else { picture };
+        match &mut self.player {
+            Ok(player) => player.paint(ui, video),
+            Err(_) => {
+                ui.painter().rect_filled(picture, egui::CornerRadius::ZERO, theme::LETTERBOX);
             }
-            // Double-click the picture: fullscreen on / off. Mouse wheel over it: volume.
-            // The mini player can also be moved by dragging the picture.
-            let sense = if mini { egui::Sense::click_and_drag() } else { egui::Sense::click() };
-            let picture = ui.interact(rect, egui::Id::unique("picture"), sense);
-            if mini && picture.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            if picture.double_clicked() {
+        }
+        // Black as well while a file is being opened, and behind the name of a file with sound only.
+        if sound_only || (!loaded && self.opening.is_some()) {
+            ui.painter().rect_filled(picture, egui::CornerRadius::ZERO, theme::LETTERBOX);
+        }
+        // Double-click the picture: fullscreen on / off. Mouse wheel over it: volume.
+        // The mini player can also be moved by dragging the picture.
+        let sense = if mini { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+        let on_picture = ui.interact(picture, egui::Id::unique("picture"), sense);
+        if mini && on_picture.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if on_picture.clicked() {
+            // egui counts two clicks in one place as a double click wherever the first one went:
+            // on a row of the start screen it opened a file, and must not fill the screen as well.
+            let wait = ctx.options(|o| o.input_options.max_double_click_delay) + 0.05;
+            let twice = on_picture.double_clicked() && self.picture_click.is_some_and(|at| at.elapsed().as_secs_f64() <= wait);
+            self.picture_click = (!twice).then(Instant::now);
+            if twice {
                 pending.push(Action::ToggleFullscreen);
             }
-            if picture.hovered() {
-                let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
-                if wheel.abs() > 0.5 {
-                    pending.push(Action::VolumeBy(f64::from(wheel.signum()) * WHEEL_VOLUME_STEP));
-                }
+        }
+        if on_picture.hovered() {
+            // One step for every whole notch of the wheel, however many frames the turn is spread over.
+            self.wheel += wheel_notches(&ctx);
+            let notches = self.wheel.trunc();
+            if notches != 0.0 {
+                self.wheel -= notches;
+                pending.push(Action::VolumeBy(f64::from(notches) * WHEEL_VOLUME_STEP));
             }
-            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-                ui.put(rect, egui::Label::new(egui::RichText::new("Drop a file to open it").size(22.0)));
+        } else {
+            self.wheel = 0.0;
+        }
+        if !loaded {
+            // Not while a file is being opened: the start screen would only flash by.
+            if self.opening.is_none() {
+                let welcome = welcome::WelcomeInfo { recent: &self.settings.recent, resume: &self.settings.resume, can_play: self.player.is_ok(), dragging };
+                pending.extend(welcome::show(ui, picture, &welcome));
             }
-        });
+        } else if dragging > 0 {
+            welcome::drop_card(&ctx, picture, dragging);
+        } else if sound_only && let Some(file) = state.as_ref().and_then(|st| st.file.as_deref()) {
+            welcome::sound_card(ui, picture, file);
+        }
 
+        // What floats over the picture: a popover above the bar's right end...
+        if let Some(page) = self.popover.filter(|_| !mini) {
+            let chapters: &[Chapter] = self.player.as_ref().map_or(&[], Player::chapters);
+            let popover_info = popover::PopoverInfo {
+                state: state.as_ref(),
+                audio: &self.audio,
+                audio_auto: self.audio_auto,
+                subtitles: &self.subtitles,
+                chapters,
+                section_start: self.extras.section_start,
+                hardware: self.hardware.as_deref(),
+                sleep: self.sleep,
+                update_check: self.settings.update_check,
+                theme: &self.settings.theme,
+                theme_name: &self.theme_name,
+                themes: &self.themes.found,
+                has_themes_folder: self.themes.has_folder(),
+                has_key: !self.settings.subdl_key.is_empty(),
+            };
+            let anchor = egui::pos2(full.right() - S2, bar_top - S2);
+            let room = bar_top - S2 - (rest.top() + S2);
+            pending.extend(popover::show(&ctx, page, anchor, room, &popover_info, &self.bar.popover_buttons));
+        }
+        // ...the picture preview above the seek line, and short messages in the top left corner
+        // (in fullscreen under the name of the file, which shows with the bar).
         self.seek_preview(&ctx);
-        self.extras.show_message(&ctx);
+        let mut corner = picture.min + egui::vec2(S4, S4);
+        if fullscreen
+            && controls_visible
+            && let Some(name) = state.as_ref().and_then(|st| st.file.as_deref()).and_then(Path::file_stem)
+        {
+            corner.y = extras::card(&ctx, "fullscreen_title", corner, None, &name.to_string_lossy()).bottom() + S2;
+        }
+        self.extras.show_message(&ctx, corner);
         for action in pending {
             self.apply(&ctx, action);
         }
