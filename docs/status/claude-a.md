@@ -11,9 +11,11 @@ for files on network drives. No change to the contract.
 **Measured** (Linux, libmpv 0.37, processor decoding, nothing drawn, made-up films, a drive made to stop answering once for
 5 or 6 s in 20 s): without it the film froze 4 to 5 s, with it 36 of 37 runs did not freeze. The one that did, the first,
 could not be repeated and is not explained. The program's own memory: 1080p 67 to 69 MB without, 67 to 69 with; 4K 211 and 212.
-**Not verified:** anything on Windows (only type-checked and linted for it): whether its file cache does the same, and what
-Task Manager shows. A real external drive, and whether the drive caused the reported stutter. A drive that is too slow all
-the time is not helped.
+**On Human A's PC** (Windows, 4K film, Task Manager): 141 MB with this change. Earlier readings of the same film without it:
+about 125 MB on Dec 27, and 143 on Dec 25 with a seek preview open. Not the same moments or builds, so this rules out the
+57 MB of the other way, but not a difference of some 15 MB. Human A's films never stuttered, before or now.
+**Not verified:** that it stops freezes on Windows, a real external drive that pauses, and whether the drive caused the
+reported stutter. A drive that is too slow all the time is not helped.
 
 ## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
 **Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
