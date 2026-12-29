@@ -68,7 +68,7 @@ impl ReadAhead {
     pub(crate) fn follow(&mut self, file: Option<&Path>, at: Option<u64>) {
         // Nothing is read before it is known where: that would only get in the player's way.
         let (file, at) = match (file, at) {
-            (Some(file), Some(at)) if !on_the_network(file) => (Some(file), at),
+            (Some(file), Some(at)) => (Some(file), at),
             _ => (None, 0),
         };
         let same_file = self.told.file.as_deref() == file;
@@ -122,7 +122,7 @@ fn tell(shared: &Shared, wish: Wish) {
 fn work(shared: &Shared) {
     let (lock, news) = &**shared;
     let mut path: Option<PathBuf> = None;
-    // `None` also when the file cannot be read any more; it is not tried again.
+    // `None` also when the file is on the network or cannot be read any more; it is not tried again.
     let mut file: Option<File> = None;
     let mut done = Done::default();
     let mut end: Option<u64> = None;
@@ -148,7 +148,9 @@ fn work(shared: &Shared) {
         if let Some(new) = changed {
             // The old file is closed first: an open one cannot be deleted on Windows.
             drop(file.take());
-            file = new.as_deref().and_then(|new| File::open(new).ok());
+            // Asked here and not in `follow`: a drive in trouble may take long to answer that, too.
+            let near = new.as_deref().filter(|new| !on_the_network(new));
+            file = near.and_then(|near| File::open(near).ok());
             path = new;
             done = Done::default();
             end = None;
