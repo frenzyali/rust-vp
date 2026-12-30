@@ -727,6 +727,7 @@ impl Player {
         }
         let text = target.to_string();
         self.send(|mpv| mpv.command_async(0, &["seek", text.as_str(), "absolute"]));
+        self.play_on_after_the_end();
     }
 
     /// Jumps forward (positive) or back (negative) by some seconds.
@@ -740,6 +741,16 @@ impl Player {
         }
         let text = delta_seconds.to_string();
         self.send(|mpv| mpv.command_async(0, &["seek", text.as_str(), "relative"]));
+        self.play_on_after_the_end();
+    }
+
+    /// libmpv pauses at the end of a file. Asked to play there, it pauses again at once without a
+    /// report, so `state()` says "playing" while the picture would stay frozen after a jump back. Ask
+    /// again after the jump.
+    fn play_on_after_the_end(&mut self) {
+        if self.cache.eof_reported && !self.cache.state.paused {
+            self.send(|mpv| mpv.set_flag("pause", false));
+        }
     }
 
     /// Keeps a position between 0 and the length of the file (when the length is known).
@@ -1732,6 +1743,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("timed out: {what}; {:?}", p.state());
+    }
+
+    /// Needs the real libmpv and a film of at least 5 s: `RUST_VP_TEST_LIBMPV` and `RUST_VP_TEST_FILM`.
+    #[test]
+    #[ignore = "needs libmpv and a test film; see the comment"]
+    fn the_real_libmpv_plays_on_when_play_is_pressed_at_the_end_before_jumping_back() {
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let sound = std::env::temp_dir().join(format!("rust-vp-end-{}.raw", std::process::id()));
+        let (render, mut p) = real_player(&sound);
+        p.open(&film).expect("queued");
+        for pressed_play in [true, false] {
+            run_until(&render, &mut p, "play", |p, _| p.state().duration > 0.0 && p.state().position > 0.1);
+            p.seek_to(p.state().duration - 0.5);
+            run_until(&render, &mut p, "end", |p, events| events.contains(&PlayerEvent::EndOfFile) && p.state().paused);
+            if pressed_play {
+                p.play();
+                let end = Instant::now() + Duration::from_millis(500);
+                run_until(&render, &mut p, "wait", |_, _| Instant::now() > end);
+            }
+            p.seek_to(0.0);
+            if pressed_play {
+                run_until(&render, &mut p, "play on", |p, _| (1.0..3.0).contains(&p.state().position));
+            } else {
+                let end = Instant::now() + Duration::from_millis(700);
+                run_until(&render, &mut p, "wait", |_, _| Instant::now() > end);
+                assert!(p.state().paused && p.state().position < 0.1, "nobody pressed play");
+            }
+        }
+        drop((render, p));
+        let _ = std::fs::remove_file(&sound);
     }
 
     fn picture(render: &mpv::RenderContext) -> Vec<u32> {

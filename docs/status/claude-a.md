@@ -2,6 +2,13 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-30 — Claude A (picture frozen after the end of a film)
+**Reported by a tester's run:** play a film to its end, press play, jump back: the picture stays frozen until pause and play.
+Older than the HDR10, RTX and read-ahead changes: it happens on `dev` too.
+**Done (PR):** libmpv pauses again by itself at the end without reporting it. After a jump from the end, the player asks it to
+play once more if play was pressed. New ignored test, which fails without the fix.
+**Not verified:** real Windows.
+
 ## 2026-12-27 — Claude A (memory on older PCs and in seek previews, issue 124)
 **Asked by Human A.** A tester with old Intel graphics sees 200 MB for 1080p and over 500 for 4K, and the PC hangs.
 **Done (PR):** (1) When the processor decodes a picture of full HD or larger, libmpv draws it in its lighter way, for that
