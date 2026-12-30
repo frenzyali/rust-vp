@@ -26,6 +26,8 @@
 
 #[cfg(windows)]
 mod embed;
+#[cfg(windows)]
+mod hdr;
 mod hevc;
 mod keyframe;
 mod links;
@@ -88,6 +90,16 @@ const LIGHT_DRAWING: &[(&str, &str)] = &[
     ("linear-downscaling", "no"),
     ("sigmoid-upscaling", "no"),
 ];
+
+/// How libmpv draws the picture on Windows. The usual way, tried and light on memory.
+#[cfg(windows)]
+const USUAL_OUTPUT: &str = "gpu";
+/// The same while HDR is switched on for a screen (issue 136): libmpv's newer way of drawing. It asks
+/// Windows for every frame what the screen can show, brings HDR films down to that brightness and no
+/// further, tells the screen about it, and follows when the window moves to another screen or HDR is
+/// switched off. If it cannot start, libmpv takes the usual way.
+#[cfg(windows)]
+const HDR_OUTPUT: &str = "gpu-next,gpu";
 
 /// How long a file plays at least before it is judged by [`Cache::wants_light_drawing`]: by then libmpv has
 /// settled on a decoder.
@@ -566,6 +578,9 @@ pub struct Player {
     /// The libmpv file, as long as libmpv has not been started: see [`Player::for_window`].
     #[cfg(windows)]
     not_started: Option<PathBuf>,
+    /// [`USUAL_OUTPUT`] or [`HDR_OUTPUT`], whichever libmpv was last told to use.
+    #[cfg(windows)]
+    output: &'static str,
     mpv: Option<mpv::Mpv>,
     cache: Cache,
     /// Events produced by calls (such as a command that could not be queued), handed out by the
@@ -668,6 +683,16 @@ impl Player {
         self.set_fill(set.fill);
     }
 
+    /// Tells libmpv how to draw from now on, if that is news. A film that is still open is drawn anew,
+    /// so this is only for opening something, which replaces it anyway.
+    #[cfg(windows)]
+    fn choose_output(&mut self, output: &'static str) {
+        if self.output != output {
+            self.output = output;
+            self.send(|mpv| mpv.command_async(0, &["set", "vo", output]));
+        }
+    }
+
     /// Creates the player. Call once from eframe's app-creation closure, where the GL context
     /// is current.
     ///
@@ -705,6 +730,8 @@ impl Player {
             child: None,
             #[cfg(windows)]
             not_started: None,
+            #[cfg(windows)]
+            output: USUAL_OUTPUT,
             mpv: None,
             cache: Cache::new(),
             pending: Vec::new(),
@@ -756,7 +783,10 @@ impl Player {
             return Err(PlayerError::OpenFailed("this is a link, not a file".to_owned()));
         }
         #[cfg(windows)]
-        self.start_engine()?;
+        {
+            self.start_engine()?;
+            self.choose_output(if hdr::is_on() { HDR_OUTPUT } else { USUAL_OUTPUT });
+        }
         let Some(mpv) = &self.mpv else {
             return Err(PlayerError::OpenFailed(format!(
                 "no player engine is running: {}",
@@ -820,6 +850,8 @@ impl Player {
         self.leave_link();
         self.cache.clear_file();
         self.reset_for_next();
+        #[cfg(windows)]
+        self.choose_output(if hdr::is_on() { HDR_OUTPUT } else { USUAL_OUTPUT });
         // libmpv would only answer "loading failed" to a missing page and play a list's first entry,
         // so the link is looked at first.
         let headers = self.channel_headers.get(link).cloned().unwrap_or_default();
@@ -1955,6 +1987,47 @@ mod tests {
         // The next file does not start a second one.
         p.open(&film).expect("queued");
         assert!(p.not_started.is_none());
+    }
+
+    /// Needs the real libmpv and a film (best one in HDR10): `RUST_VP_TEST_LIBMPV` and
+    /// `RUST_VP_TEST_FILM`. No HDR screen is needed: it does not check what a screen shows.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs libmpv and a test film; see the comment"]
+    fn the_real_libmpv_changes_to_the_hdr_output_and_back_and_saves_pictures_in_both() {
+        let dll = std::env::var_os("RUST_VP_TEST_LIBMPV").expect("RUST_VP_TEST_LIBMPV is set");
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let dir = std::env::temp_dir().join(format!("rust-vp-hdr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let log = dir.join("log.txt");
+        let mut p = player_not_started(dll.into());
+        p.open(&film).expect("libmpv starts");
+        let log_name = log.to_str().expect("a plain path");
+        p.send(|mpv| mpv.command_async(0, &["set", "log-file", log_name]));
+        let wait = |p: &mut Player, what: &str, done: &mut dyn FnMut(&mut Player) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done(p) {
+                assert!(Instant::now() < end, "timed out: {what}; {:?}", p.state());
+                for event in p.poll_events() {
+                    assert!(!matches!(event, PlayerEvent::Error(_)), "{what}: {event:?}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut p, "play", &mut |p| p.state().position > 0.5);
+        for (output, name) in [(HDR_OUTPUT, "hdr"), (USUAL_OUTPUT, "usual")] {
+            p.choose_output(output);
+            let from = p.state().position;
+            wait(&mut p, "play on", &mut |p| p.state().position > from + 0.5);
+            let picture = dir.join(format!("{name}.png"));
+            p.save_picture(&picture).expect("queued");
+            wait(&mut p, "picture", &mut |p| p.take_saved_picture().is_some());
+            assert!(std::fs::metadata(&picture).expect("the picture is there").len() > 500);
+        }
+        drop(p);
+        let said = std::fs::read_to_string(&log).expect("the log");
+        assert!(said.contains("VO: [gpu-next]") && said.contains("VO: [gpu]"), "see {}", log.display());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A player on the real libmpv, without a window: the picture goes nowhere until a render
