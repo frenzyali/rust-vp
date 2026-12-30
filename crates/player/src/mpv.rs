@@ -590,6 +590,9 @@ impl Mpv {
             ("hwdec-threads", "1"),
             ("input-cursor", "no"),
             ("cursor-autohide", "no"),
+            // For films drawn with `gpu-next` (HDR, see `HDR_OUTPUT` in lib.rs), which would otherwise
+            // save pictures of HDR films as HDR: most programs show those pale and grey.
+            ("screenshot-tag-colorspace", "no"),
         ]);
         // `config=no` also switches off libmpv's store of compiled shaders, so it would compile
         // them again for the first video after every start, which also costs some 20 MB of memory
