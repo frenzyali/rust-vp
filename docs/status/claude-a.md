@@ -2,6 +2,13 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-30 — Claude A (picture frozen after the end of a film)
+**Reported by a tester's run:** play a film to its end, press play, jump back: the picture stays frozen until pause and play.
+Older than the HDR10, RTX and read-ahead changes: it happens on `dev` too.
+**Done (PR):** libmpv pauses again by itself at the end without reporting it. After a jump from the end, the player asks it to
+play once more if play was pressed. New ignored test, which fails without the fix.
+**Not verified:** real Windows.
+
 ## 2026-12-29 — Claude A (HDR10, issue 136)
 **Done (PR):** when a file is opened while HDR is switched on in Windows for a screen in use, libmpv draws with `gpu-next`
 instead of `gpu` (which stays the fallback). It asks Windows what the screen can show, tone-maps to that and sends HDR10
