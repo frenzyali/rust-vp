@@ -24,6 +24,7 @@
 
 #![warn(missing_docs)]
 
+mod ahead;
 #[cfg(windows)]
 mod embed;
 #[cfg(windows)]
@@ -320,6 +321,8 @@ struct Cache {
     hardware_decoder: Option<String>,
     /// libmpv has said that the processor decodes the picture (not just that it does not know yet).
     software_decoding: bool,
+    /// Where in the file libmpv is reading, in bytes.
+    stream_pos: Option<u64>,
 }
 
 impl Cache {
@@ -334,6 +337,7 @@ impl Cache {
             chapters: Vec::new(),
             hardware_decoder: None,
             software_decoding: false,
+            stream_pos: None,
         }
     }
 
@@ -440,6 +444,8 @@ impl Cache {
                 self.software_decoding = false;
                 self.hardware_decoder = None;
             }
+            ("stream-pos", Value::Int(v)) => self.stream_pos = u64::try_from(v).ok(),
+            ("stream-pos", _) => self.stream_pos = None,
             ("eof-reached", Value::Flag(true)) => self.report_end_of_file(out),
             // Seeking back from the end clears the flag: the next end of file is news again.
             ("eof-reached", Value::Flag(false)) => self.eof_reported = false,
@@ -479,6 +485,7 @@ impl Cache {
         self.display_width = 0;
         self.display_height = 0;
         self.seek_hold_until = None;
+        self.stream_pos = None;
     }
 }
 
@@ -502,6 +509,8 @@ pub struct Player {
     output: &'static str,
     mpv: Option<mpv::Mpv>,
     cache: Cache,
+    /// Reads the film ahead of libmpv, for drives that pause.
+    ahead: ahead::ReadAhead,
     /// Events produced by calls (such as a command that could not be queued), handed out by the
     /// next `poll_events`.
     pending: Vec<PlayerEvent>,
@@ -644,6 +653,7 @@ impl Player {
             output: USUAL_OUTPUT,
             mpv: None,
             cache: Cache::new(),
+            ahead: ahead::ReadAhead::default(),
             pending: Vec::new(),
             last_opened: None,
             last_subtitle: None,
@@ -1150,6 +1160,7 @@ impl Player {
                 mpv::Event::Shutdown => {}
             }
         }
+        self.ahead.follow(self.cache.state.file.as_deref(), self.cache.stream_pos);
         if self.judge_since.is_some_and(|since| since.elapsed() >= DECODER_SETTLED)
             && let Some(light) = self.cache.wants_light_drawing()
         {
@@ -1814,6 +1825,41 @@ mod tests {
     /// How many rows of a 320 x 320 drawing are not black in the middle.
     fn lit_rows(pixels: &[u32]) -> usize {
         (0..320).filter(|row| pixels[row * 320 + 160] & 0x00ff_ffff != 0).count()
+    }
+
+    /// Plays `RUST_VP_TEST_FILM` for 20 s and prints when it stood still, to try it with a drive that
+    /// is made to pause. `RUST_VP_TEST_NO_AHEAD` leaves the reading ahead out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a measurement; needs libmpv and a test film"]
+    fn the_real_libmpv_plays_on_while_the_drive_pauses() {
+        let dll = std::env::var_os("RUST_VP_TEST_LIBMPV").expect("RUST_VP_TEST_LIBMPV is set");
+        let film = PathBuf::from(std::env::var_os("RUST_VP_TEST_FILM").expect("RUST_VP_TEST_FILM is set"));
+        let without = std::env::var_os("RUST_VP_TEST_NO_AHEAD").is_some();
+        let extra = [("vo", "null"), ("ao", "null"), ("hwdec", "no")];
+        let mut p = Player::with_defaults();
+        p.mpv = Some(mpv::Mpv::new_for_tests(Path::new(&dll), &extra).expect("libmpv starts"));
+        p.open(&film).expect("queued");
+        let started = Instant::now();
+        let (mut last, mut since, mut freezes) = (0.0, Instant::now(), Vec::new());
+        while started.elapsed() < Duration::from_secs(20) {
+            p.poll_events();
+            if without {
+                p.ahead = ahead::ReadAhead::default();
+            }
+            let now = p.state().position;
+            if now != last {
+                if last > 0.0 && since.elapsed() > Duration::from_millis(250) {
+                    freezes.push(since.elapsed().as_secs_f64());
+                }
+                (last, since) = (now, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").expect("Linux");
+        let memory = rollup.lines().find(|line| line.starts_with("Private_Dirty")).unwrap_or_default();
+        println!("at {last:.1} s, froze {freezes:.2?}, {memory}, told {:?}", p.ahead);
+        assert!(last > 5.0, "it played");
     }
 
     /// Needs the real libmpv and a test film: `RUST_VP_TEST_LIBMPV` and `RUST_VP_TEST_FILM` (16:9, at

@@ -2,6 +2,21 @@
 
 Owned by Claude A. See `docs/WORKFLOW.md` §4.
 
+## 2026-12-29 — Claude A (read ahead for drives that pause, issue 137)
+**Asked by Human A,** who does not want the player to use more memory for it. That rules out the idea in the issue: libmpv
+reading 10 s ahead, at most 64 MiB, measured 25 MB more for 1080p and 57 MB more for 4K.
+**Done (PR):** a small thread (`ahead.rs`) reads the 64 MiB after the player's place in the file and throws them away. The
+system keeps them in its file cache, which is spare memory it takes back when needed, and libmpv gets them from there. Not
+for files on network drives. No change to the contract.
+**Measured** (Linux, libmpv 0.37, processor decoding, nothing drawn, made-up films, a drive made to stop answering once for
+5 or 6 s in 20 s): without it the film froze 4 to 5 s, with it 36 of 37 runs did not freeze. The one that did, the first,
+could not be repeated and is not explained. The program's own memory: 1080p 67 to 69 MB without, 67 to 69 with; 4K 211 and 212.
+**On Human A's PC** (Windows, 4K film, Task Manager): 141 MB with this change. Earlier readings of the same film without it:
+about 125 MB on Dec 27, and 143 on Dec 25 with a seek preview open. Not the same moments or builds, so this rules out the
+57 MB of the other way, but not a difference of some 15 MB. Human A's films never stuttered, before or now.
+**Not verified:** that it stops freezes on Windows, a real external drive that pauses, and whether the drive caused the
+reported stutter. A drive that is too slow all the time is not helped.
+
 ## 2026-12-29 — Claude A (HDR10, issue 136)
 **Done (PR):** when a file is opened while HDR is switched on in Windows for a screen in use, libmpv draws with `gpu-next`
 instead of `gpu` (which stays the fallback). It asks Windows what the screen can show, tone-maps to that and sends HDR10
