@@ -20,6 +20,17 @@ pub(crate) const FILTER_LABEL: &str = "@rtx";
 /// Enlarging by less than this is left to libmpv: the model would have nothing to add.
 const SMALLEST_FACTOR: f64 = 1.05;
 
+/// A filter that is there stays until it enlarges by less than this. Lower than [`SMALLEST_FACTOR`],
+/// so that a window at the limit does not switch it on and off.
+const SMALLEST_FACTOR_TO_STAY: f64 = 1.03;
+
+/// A filter that is there also stays while the right factor differs by less than this part of it, or
+/// by less than so many pixels. The filter itself changes the size that libmpv reports, by a pixel, or
+/// three when zoomed in: following that would start it anew for ever (a 720 x 576 DVD in 1920 x 1080
+/// did). libmpv stretches the picture by the rest.
+const CLOSE_ENOUGH: f64 = 0.01;
+const CLOSE_ENOUGH_PIXELS: f64 = 6.0;
+
 /// The largest picture asked for, as long and short side. More is slow, and the driver stops there.
 const LARGEST_OUTPUT: (f64, f64) = (3840.0, 2160.0);
 
@@ -94,8 +105,9 @@ impl VideoParams {
 }
 
 /// How often libmpv has to enlarge `video` to fill `shown` (width and height in pixels of the screen,
-/// possibly more than the window if it is cropped or zoomed). `None` if it does not enlarge it.
-fn factor(video: &VideoParams, shown: (i64, i64)) -> Option<f64> {
+/// possibly more than the window if it is cropped or zoomed). `applied` is the factor of the filter in
+/// place, if there is one. `None` if no filter is needed.
+fn factor(video: &VideoParams, shown: (i64, i64), applied: Option<f64>) -> Option<f64> {
     let (width, height) = (video.width as f64, video.height as f64);
     let (mut across, mut down) = (shown.0 as f64, shown.1 as f64);
     if width < 1.0 || height < 1.0 || across < 1.0 || down < 1.0 {
@@ -109,7 +121,12 @@ fn factor(video: &VideoParams, shown: (i64, i64)) -> Option<f64> {
     let needed = (across / width).max(down / height);
     let most = (LARGEST_OUTPUT.0 / width.max(height)).min(LARGEST_OUTPUT.1 / width.min(height));
     let factor = needed.min(most);
-    (factor >= SMALLEST_FACTOR).then_some(factor)
+    let Some(applied) = applied else {
+        return (factor >= SMALLEST_FACTOR).then_some(factor);
+    };
+    let close = (applied * CLOSE_ENOUGH).max(CLOSE_ENOUGH_PIXELS / width.min(height));
+    let factor = if (factor - applied).abs() < close { applied } else { factor };
+    (factor >= SMALLEST_FACTOR_TO_STAY).then_some(factor)
 }
 
 /// The filter as libmpv's `vf add` takes it.
@@ -188,6 +205,8 @@ impl Upscaler {
     /// they are not known yet.
     pub(crate) fn file_loaded(&mut self) {
         self.loading = false;
+        // If libmpv refused a filter in the meantime, that was still about the old file.
+        self.gave_up = false;
     }
 
     /// The video that is playing, if it is known.
@@ -205,16 +224,20 @@ impl Upscaler {
         self.finding = Some(finding);
     }
 
-    /// libmpv refused the filter.
+    /// libmpv refused the filter. It keeps the one that was to be replaced, so `applied` stays set: the
+    /// next [`Upscaler::step`] or [`Upscaler::new_file`] takes that away.
     pub(crate) fn refused(&mut self) {
-        self.applied = None;
         self.gave_up = true;
     }
 
     /// The factor that is right for what is known now; `None` = no filter.
     fn wish(&self) -> Option<f64> {
         let video = self.playing().filter(|video| self.wanted && video.can_be_enhanced())?;
-        factor(video, self.shown?)
+        self.factor(video)
+    }
+
+    fn factor(&self, video: &VideoParams) -> Option<f64> {
+        factor(video, self.shown?, self.applied.map(|(factor, _)| factor))
     }
 
     /// What to do next, if anything. Call it on every frame until it gives `None`.
@@ -245,7 +268,7 @@ impl Upscaler {
             return None;
         }
         match (wish, self.applied) {
-            (Some(factor), applied) if applied.is_none_or(|(old, _)| (old - factor).abs() > 1e-4) => {
+            (Some(factor), applied) if applied.is_none_or(|(old, _)| old != factor) => {
                 self.applied = Some((factor, now));
                 Some(Step::Apply(factor))
             }
@@ -277,7 +300,7 @@ impl Upscaler {
             return RtxStatus::Off;
         }
         let Some(video) = self.playing() else { return RtxStatus::NotNeeded };
-        if self.shown.is_none_or(|shown| factor(video, shown).is_none()) {
+        if self.factor(video).is_none() {
             return RtxStatus::NotNeeded;
         }
         if !video.can_be_enhanced() {
@@ -585,29 +608,29 @@ mod tests {
 
     #[test]
     fn the_factor_follows_the_shown_size() {
-        assert_eq!(factor(&video(1280, 720), (1920, 1080)), Some(1.5));
-        assert_eq!(factor(&video(1920, 1080), (1920, 1080)), None, "as large as it is shown");
-        assert_eq!(factor(&video(3840, 2160), (1920, 1080)), None, "made smaller");
-        assert_eq!(factor(&video(1280, 720), (1300, 731)), None, "hardly enlarged");
-        assert_eq!(factor(&video(0, 0), (1920, 1080)), None);
-        assert_eq!(factor(&video(1280, 720), (0, 0)), None);
+        assert_eq!(factor(&video(1280, 720), (1920, 1080), None), Some(1.5));
+        assert_eq!(factor(&video(1920, 1080), (1920, 1080), None), None, "as large as it is shown");
+        assert_eq!(factor(&video(3840, 2160), (1920, 1080), None), None, "made smaller");
+        assert_eq!(factor(&video(1280, 720), (1300, 731), None), None, "hardly enlarged");
+        assert_eq!(factor(&video(0, 0), (1920, 1080), None), None);
+        assert_eq!(factor(&video(1280, 720), (0, 0), None), None);
     }
 
     #[test]
     fn the_factor_minds_turned_videos_and_pixels_that_are_not_square() {
         let turned = VideoParams { rotate: 90, ..video(640, 360) };
-        assert_eq!(factor(&turned, (540, 960)), Some(1.5));
+        assert_eq!(factor(&turned, (540, 960), None), Some(1.5));
         let turned = VideoParams { rotate: 270, ..video(640, 360) };
-        assert_eq!(factor(&turned, (540, 960)), Some(1.5));
+        assert_eq!(factor(&turned, (540, 960), None), Some(1.5));
         // A DVD: 720 x 576, meant to be seen at 1024 x 576.
-        assert_eq!(factor(&video(720, 576), (1920, 1080)), Some(1920.0 / 720.0));
+        assert_eq!(factor(&video(720, 576), (1920, 1080), None), Some(1920.0 / 720.0));
     }
 
     #[test]
     fn the_enlarged_picture_never_gets_larger_than_4k() {
-        assert_eq!(factor(&video(1920, 1080), (7680, 4320)), Some(2.0));
-        assert_eq!(factor(&video(1080, 1920), (4320, 7680)), Some(2.0), "upright too");
-        assert_eq!(factor(&video(3840, 2160), (7680, 4320)), None);
+        assert_eq!(factor(&video(1920, 1080), (7680, 4320), None), Some(2.0));
+        assert_eq!(factor(&video(1080, 1920), (4320, 7680), None), Some(2.0), "upright too");
+        assert_eq!(factor(&video(3840, 2160), (7680, 4320), None), None);
     }
 
     #[test]
@@ -689,6 +712,180 @@ mod tests {
         assert_eq!(up.status(), RtxStatus::NotNeeded);
     }
 
+    /// The size libmpv reports for a video of this stored size and pixel shape in a window, with our
+    /// filter in place or without. Follows its own rounding: compared with the real one it was the same
+    /// or one pixel off.
+    fn shown_by_libmpv(stored: (i64, i64), pixel: (i64, i64), window: (i64, i64), scale: Option<f64>) -> (i64, i64) {
+        let (width, height) = scale.map_or(stored, |scale| {
+            // The frames get even sides, the picture in them ends where it ends.
+            ((stored.0 as f64 * scale) as i64, (stored.1 as f64 * scale) as i64)
+        });
+        let (width, height) = if pixel.0 >= pixel.1 {
+            (width * pixel.0 / pixel.1, height)
+        } else {
+            (width, height * pixel.1 / pixel.0)
+        };
+        let high = (window.0 as f32 / width as f32 * height as f32) as i64;
+        if high <= window.1 {
+            return (window.0, high);
+        }
+        ((window.1 as f32 / height as f32 * width as f32) as i64, window.1)
+    }
+
+    /// Lets the filter change the size that libmpv reports, again and again, as it does in real life.
+    /// Returns how often the filter was changed.
+    fn changes_until_quiet(up: &mut Upscaler, now: &mut Instant, shown: impl Fn(Option<f64>) -> (i64, i64)) -> usize {
+        let mut scale = None;
+        up.set_shown(Some(shown(scale)));
+        let mut changes = 0;
+        // Time for up to eight changes.
+        for _ in 0..24 {
+            match up.step(*now) {
+                Some(Step::Apply(factor)) => {
+                    scale = Some(factor);
+                    up.set_output_width(10_000);
+                    changes += 1;
+                }
+                Some(Step::Remove) => {
+                    scale = None;
+                    changes += 1;
+                }
+                Some(Step::Check) => up.found(Finding::Works),
+                None => {}
+            }
+            up.set_shown(Some(shown(scale)));
+            *now += SETTLE / 2;
+        }
+        changes
+    }
+
+    #[test]
+    fn a_dvd_does_not_make_the_filter_start_again_and_again() {
+        // As the real libmpv reported it: 1920 wide without the filter, 1919 with 2.666667, and 1920
+        // again with 2.665278, the factor that belongs to 1919.
+        let mut now = Instant::now();
+        let mut up = Upscaler::default();
+        up.set_wanted(true);
+        up.set_video(Some(video(720, 576)));
+        let changes = changes_until_quiet(&mut up, &mut now, |scale| match scale {
+            Some(scale) if scale > 2.666 => (1919, 1080),
+            _ => (1920, 1080),
+        });
+        assert_eq!(changes, 1);
+        assert_eq!(up.wait(now), None, "at rest");
+    }
+
+    #[test]
+    fn every_video_in_every_window_comes_to_rest() {
+        let videos = [
+            ((720, 576), (64, 45)),
+            ((720, 576), (16, 15)),
+            ((720, 480), (32, 27)),
+            ((720, 480), (8, 9)),
+            ((352, 288), (12, 11)),
+            ((176, 144), (12, 11)),
+            ((320, 240), (1, 1)),
+            ((480, 60), (1, 1)),
+            ((638, 358), (1, 1)),
+            ((854, 480), (1, 1)),
+            ((1024, 576), (1, 1)),
+            ((1280, 536), (1, 1)),
+            ((1280, 720), (1, 1)),
+            ((1440, 1080), (4, 3)),
+            ((1080, 1920), (1, 1)),
+            ((1920, 800), (1, 1)),
+            ((1920, 1080), (1, 1)),
+            ((3640, 2048), (1, 1)),
+        ];
+        let mut windows: Vec<(i64, i64)> = (320..3900).step_by(37).map(|width| (width, width * 9 / 16)).collect();
+        windows.extend((300..2600).step_by(41).map(|width| (width, 701)));
+        windows.extend((300..2200).step_by(43).map(|height| (1601, height)));
+        windows.extend([(1920, 1080), (2560, 1440), (3840, 2160), (7680, 4320), (3440, 1440), (480, 270)]);
+        let mut now = Instant::now();
+        for (stored, pixel) in videos {
+            for &window in &windows {
+                // The last pixel is never certain, so try the neighbours too, also zoomed in.
+                for (off, zoom) in [((0, 0), 1), ((-1, 0), 1), ((0, 1), 1), ((1, -1), 1), ((-1, -1), 3), ((1, 0), 3)] {
+                    let mut up = Upscaler::default();
+                    up.set_wanted(true);
+                    up.set_video(Some(video(stored.0, stored.1)));
+                    let changes = changes_until_quiet(&mut up, &mut now, |scale| {
+                        let (width, height) = shown_by_libmpv(stored, pixel, window, scale);
+                        let (across, down) = if scale.is_some() { off } else { (0, 0) };
+                        ((width + across) * zoom, (height + down) * zoom)
+                    });
+                    assert!(changes <= 1, "{stored:?} {pixel:?} in {window:?}, {off:?}, zoom {zoom}: {changes} changes");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_resized_a_little_keeps_the_filter_until_it_adds_up() {
+        let start = Instant::now();
+        let mut up = running(start);
+        let mut now = start + SETTLE;
+        let mut steps = Vec::new();
+        for width in (1920..=1980).step_by(6) {
+            up.set_shown(Some((width, width * 9 / 16)));
+            steps.extend(up.step(now));
+            now += SETTLE;
+            steps.extend(up.step(now));
+        }
+        assert_eq!(steps, [Step::Apply(1944.0 / 1280.0), Step::Apply(1968.0 / 1280.0)], "a third of a percent each time");
+    }
+
+    #[test]
+    fn it_starts_at_five_percent_and_stops_below_three() {
+        let start = Instant::now() + START_TIME;
+        let mut now = start;
+        let mut up = ready(now);
+        let mut at = |up: &mut Upscaler, width: i64| {
+            up.set_shown(Some((width, width * 9 / 16)));
+            let first = up.step(now);
+            now += SETTLE;
+            first.or(up.step(now))
+        };
+        assert_eq!(at(&mut up, 1330), None, "1.039: too little to start");
+        assert_eq!(up.status(), RtxStatus::NotNeeded);
+        assert_eq!(at(&mut up, 1344), Some(Step::Apply(1.05)));
+        up.set_output_width(1344);
+        assert_eq!(at(&mut up, 1325), Some(Step::Apply(1325.0 / 1280.0)), "1.035: still used");
+        assert_eq!(up.status(), RtxStatus::Active);
+        assert_eq!(at(&mut up, 1310), Some(Step::Remove), "1.023");
+        assert_eq!(at(&mut up, 1330), None, "and has to reach the start again");
+    }
+
+    #[test]
+    fn a_refused_change_takes_the_old_filter_away() {
+        // libmpv keeps the filter it has when it refuses the one that should replace it.
+        let now = Instant::now() + START_TIME;
+        let mut up = running(now);
+        up.set_shown(Some((2560, 1440)));
+        assert_eq!(up.step(now + SETTLE), None);
+        assert_eq!(up.step(now + SETTLE * 2), Some(Step::Apply(2.0)));
+        up.refused();
+        assert_eq!(up.step(now + SETTLE * 2), Some(Step::Remove), "at once");
+        assert_eq!((up.step(now + SETTLE * 3), up.status()), (None, RtxStatus::Failed), "and not again");
+
+        let mut up = running(now);
+        up.refused();
+        assert!(up.new_file(), "also if the next file is faster");
+    }
+
+    #[test]
+    fn a_refusal_that_arrives_late_does_not_count_for_the_next_file() {
+        let now = Instant::now() + START_TIME;
+        let mut up = running(now);
+        up.new_file();
+        up.refused();
+        up.file_loaded();
+        assert_eq!(up.step(now + SETTLE), Some(Step::Check));
+        up.found(Finding::Works);
+        assert_eq!(up.step(now + SETTLE), None);
+        assert_eq!(up.step(now + SETTLE * 2), Some(Step::Apply(1.5)));
+    }
+
     #[test]
     fn switching_it_off_takes_the_filter_away_at_once() {
         let now = Instant::now();
@@ -736,7 +933,7 @@ mod tests {
 
         let mut up = running(now);
         up.refused();
-        assert_eq!((up.step(now + START_TIME), up.status()), (None, RtxStatus::Failed));
+        assert_eq!((up.step(now + START_TIME), up.status()), (Some(Step::Remove), RtxStatus::Failed));
         up.new_file();
         up.file_loaded();
         assert_eq!(up.step(now + START_TIME), Some(Step::Check));

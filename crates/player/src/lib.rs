@@ -749,12 +749,13 @@ impl Player {
     /// Opens a file and starts playing it. Returns as soon as the request is queued; the outcome
     /// arrives as [`PlayerEvent::FileLoaded`] or [`PlayerEvent::Error`].
     pub fn open(&mut self, path: &Path) -> Result<(), PlayerError> {
-        #[cfg(windows)]
-        self.start_engine()?;
-        // Before the new file is loaded, because its factor would be wrong for that one.
+        // First of all: the factor would be wrong for the new file, and whatever else is changed for it
+        // must not be done to the old one with the filter still in place.
         if self.cache.upscaler.new_file() {
             self.remove_rtx_filter();
         }
+        #[cfg(windows)]
+        self.start_engine()?;
         let Some(mpv) = &self.mpv else {
             return Err(PlayerError::OpenFailed(format!(
                 "no player engine is running: {}",
