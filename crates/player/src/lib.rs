@@ -30,6 +30,7 @@ mod embed;
 mod hdr;
 mod hevc;
 mod keyframe;
+mod links;
 mod mpv;
 mod thumbs;
 #[cfg(not(windows))]
@@ -114,6 +115,9 @@ const SUBTITLE_REQUEST: u64 = 2;
 /// The request id of the command that switches the clear-voices filter on.
 const VOICES_REQUEST: u64 = 3;
 
+/// The request id of the `stop` that clears the way for a link.
+const LINK_STOP_REQUEST: u64 = 5;
+
 /// Request ids from here on belong to saved pictures, one id for each.
 const FIRST_PICTURE_REQUEST: u64 = 1000;
 
@@ -124,6 +128,17 @@ pub struct Chapter {
     pub title: Option<String>,
     /// Where it starts, in seconds. Pass it to [`Player::seek_to`] to jump there.
     pub start: f64,
+}
+
+/// One channel of an online channel list, see [`Player::take_channels`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    /// The channel's name.
+    pub name: String,
+    /// Its link, for [`Player::open_link`]. It can contain a user name and password: do not show it.
+    pub link: String,
+    /// The group the list puts it in (for example "News"), if any.
+    pub group: Option<String>,
 }
 
 /// One audio or subtitle track of the loaded file.
@@ -159,8 +174,18 @@ pub struct Thumbnail {
 /// A cheap snapshot of the player's cached values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackState {
-    /// The loaded file, if any.
+    /// The loaded file, if any. Stays `None` for an online link, see `link`.
     pub file: Option<PathBuf>,
+    /// The online link being opened or played. It can contain a user name and password: do not
+    /// show it. Kept after the end, like `file`, until [`Player::stop`] or another open.
+    pub link: Option<String>,
+    /// From [`Player::open_link`] until the link plays, fails or turns out to be a channel list.
+    pub connecting: bool,
+    /// How full the buffer is, in percent, while playback waits for data; otherwise `None`.
+    pub buffering: Option<u8>,
+    /// Whether it is possible to jump to another moment: `false` for most live streams, and while
+    /// nothing is loaded.
+    pub can_seek: bool,
     /// Current position in seconds.
     pub position: f64,
     /// Length in seconds; `0.0` means unknown or nothing loaded.
@@ -198,6 +223,10 @@ impl Default for PlaybackState {
     fn default() -> Self {
         Self {
             file: None,
+            link: None,
+            connecting: false,
+            buffering: None,
+            can_seek: false,
             position: 0.0,
             duration: 0.0,
             paused: true,
@@ -294,6 +323,22 @@ fn friendly_play_error(code: c_int, file: Option<&str>, technical: &str) -> Stri
     format!("{message} (error {code})")
 }
 
+/// The same for a link. It names only the site: the rest of a link can hold a password.
+fn friendly_link_error(code: c_int, site: &str) -> String {
+    let message = match code {
+        mpv::ERROR_LOADING_FAILED => format!("The link to {site} could not be opened, or the connection was lost."),
+        mpv::ERROR_UNKNOWN_FORMAT | mpv::ERROR_NOTHING_TO_PLAY => {
+            format!("The link to {site} is not a video or stream the player recognises.")
+        }
+        mpv::ERROR_AO_INIT_FAILED => {
+            "The sound could not be started. Check that a sound device is available.".to_owned()
+        }
+        mpv::ERROR_VO_INIT_FAILED => "The picture could not be started (a problem with the graphics).".to_owned(),
+        _ => format!("The link to {site} could not be played."),
+    };
+    format!("{message} (error {code})")
+}
+
 /// The same for a subtitle file that libmpv could not load.
 fn friendly_subtitle_error(code: c_int, file: Option<&str>) -> String {
     let subject = file.map_or_else(|| "The subtitle file".to_owned(), |name| format!("\"{name}\""));
@@ -318,6 +363,10 @@ struct Cache {
     chapters: Vec<Chapter>,
     /// The hardware decoder libmpv is using, if any.
     hardware_decoder: Option<String>,
+    /// Playback waits for data.
+    waiting: bool,
+    /// How full the buffer is then, in percent.
+    buffered: u8,
     /// libmpv has said that the processor decodes the picture (not just that it does not know yet).
     software_decoding: bool,
 }
@@ -333,6 +382,8 @@ impl Cache {
             tracks: Vec::new(),
             chapters: Vec::new(),
             hardware_decoder: None,
+            waiting: false,
+            buffered: 0,
             software_decoding: false,
         }
     }
@@ -413,8 +464,21 @@ impl Cache {
             }
             ("chapter-list", Value::Chapters(chapters)) => self.chapters = chapters,
             ("chapter-list", _) => self.chapters.clear(),
-            ("path", Value::Text(path)) => self.state.file = Some(PathBuf::from(path)),
+            // A link is told by `state.link`; late news about one must not make it a file.
+            ("path", Value::Text(path)) if self.state.link.is_none() && !links::is_address(&path) => {
+                self.state.file = Some(PathBuf::from(path));
+            }
             ("path", _) => self.state.file = None,
+            ("paused-for-cache", value) => {
+                self.waiting = value == Value::Flag(true);
+                self.show_buffering();
+            }
+            ("cache-buffering-state", Value::Int(percent)) => {
+                self.buffered = u8::try_from(percent.clamp(0, 100)).unwrap_or(0);
+                self.show_buffering();
+            }
+            ("seekable", Value::Flag(yes)) => self.state.can_seek = yes,
+            ("seekable", _) => self.state.can_seek = false,
             ("dwidth", Value::Int(v)) => self.set_display_size(Some(v), None),
             ("dwidth", _) => self.set_display_size(Some(0), None),
             ("dheight", Value::Int(v)) => self.set_display_size(None, Some(v)),
@@ -447,6 +511,20 @@ impl Cache {
         }
     }
 
+    fn show_buffering(&mut self) {
+        self.state.buffering = self.waiting.then_some(self.buffered);
+    }
+
+    /// Whether something is open and playing (or paused): a file, or a link that was reached.
+    fn loaded(&self) -> bool {
+        self.state.file.is_some() || (self.state.link.is_some() && !self.state.connecting)
+    }
+
+    fn clear_link(&mut self) {
+        self.state.link = None;
+        self.state.connecting = false;
+    }
+
     fn set_display_size(&mut self, width: Option<i64>, height: Option<i64>) {
         if let Some(width) = width {
             self.display_width = width;
@@ -471,6 +549,9 @@ impl Cache {
     /// Forgets the loaded file.
     fn clear_file(&mut self) {
         self.state.file = None;
+        self.state.can_seek = false;
+        self.waiting = false;
+        self.show_buffering();
         self.state.position = 0.0;
         self.state.duration = 0.0;
         self.state.video_size = None;
@@ -521,6 +602,15 @@ pub struct Player {
     /// When the current file began to play, until it has been judged whether it needs
     /// [`LIGHT_DRAWING`].
     judge_since: Option<Instant>,
+    /// Finding out what is behind the link that was opened last.
+    look: Option<links::Look>,
+    /// The channels of the last list, until the UI has taken them.
+    channels: Option<Vec<Channel>>,
+    /// What the last list wants to be sent along with some of its channels, by link.
+    channel_headers: std::collections::HashMap<String, links::Headers>,
+    /// How many [`LINK_STOP_REQUEST`]s are unanswered. Until then, what libmpv tells about files is
+    /// about the one before the link.
+    stops_pending: u32,
     /// Pictures being written: request id and file.
     saving: Vec<(u64, PathBuf)>,
     /// The request id for the next picture.
@@ -594,7 +684,7 @@ impl Player {
     }
 
     /// Tells libmpv how to draw from now on, if that is news. A film that is still open is drawn anew,
-    /// so this is only for [`Player::open`], which replaces it anyway.
+    /// so this is only for opening something, which replaces it anyway.
     #[cfg(windows)]
     fn choose_output(&mut self, output: &'static str) {
         if self.output != output {
@@ -648,6 +738,10 @@ impl Player {
             last_opened: None,
             last_subtitle: None,
             judge_since: None,
+            look: None,
+            channels: None,
+            channel_headers: std::collections::HashMap::new(),
+            stops_pending: 0,
             saving: Vec::new(),
             next_picture: FIRST_PICTURE_REQUEST,
             saved_picture: None,
@@ -682,7 +776,12 @@ impl Player {
 
     /// Opens a file and starts playing it. Returns as soon as the request is queued; the outcome
     /// arrives as [`PlayerEvent::FileLoaded`] or [`PlayerEvent::Error`].
+    ///
+    /// Only files: a web address is refused, see [`Player::open_link`].
     pub fn open(&mut self, path: &Path) -> Result<(), PlayerError> {
+        if path.to_str().is_some_and(links::is_address) {
+            return Err(PlayerError::OpenFailed("this is a link, not a file".to_owned()));
+        }
         #[cfg(windows)]
         {
             self.start_engine()?;
@@ -707,13 +806,111 @@ impl Player {
         if result.is_ok() {
             // Remembered only to name the file if playing it fails later.
             self.last_opened = file_name_of(path);
-            // These belong to the old file; libmpv would keep them.
-            self.set_loop(None);
-            self.set_audio_delay(0.0);
-            self.set_zoom(1.0);
-            self.set_aspect(None);
+            self.leave_link();
+            self.reset_for_next();
         }
         result
+    }
+
+    /// These belong to the old file; libmpv would keep them.
+    fn reset_for_next(&mut self) {
+        self.set_loop(None);
+        self.set_audio_delay(0.0);
+        self.set_zoom(1.0);
+        self.set_aspect(None);
+    }
+
+    /// Forgets the link that is open or being opened, and a list that nobody took.
+    fn leave_link(&mut self) {
+        self.look = None;
+        self.channels = None;
+        self.cache.clear_link();
+    }
+
+    /// Opens a web address: a video, a stream (`.m3u8`) or a channel list. Only `http://` and
+    /// `https://`. Returns at once. The outcome arrives as [`PlayerEvent::FileLoaded`], as
+    /// [`PlayerEvent::Error`], or, for a channel list, through [`Player::take_channels`].
+    ///
+    /// What was playing stops. [`Player::stop`] or another open calls the link off. As with
+    /// [`Player::open`], call [`Player::play`] afterwards if the last file was paused at its end.
+    pub fn open_link(&mut self, link: &str) -> Result<(), PlayerError> {
+        let Some(link) = links::clean(link) else {
+            return Err(PlayerError::OpenFailed(
+                "a link has to begin with http:// or https://".to_owned(),
+            ));
+        };
+        #[cfg(windows)]
+        self.start_engine()?;
+        let Some(mpv) = &self.mpv else {
+            return Err(PlayerError::OpenFailed("no player engine is running".to_owned()));
+        };
+        mpv.command_async(LINK_STOP_REQUEST, &["stop"])
+            .map_err(|error| PlayerError::OpenFailed(error.to_string()))?;
+        self.stops_pending += 1;
+        self.leave_link();
+        self.cache.clear_file();
+        self.reset_for_next();
+        #[cfg(windows)]
+        self.choose_output(if hdr::is_on() { HDR_OUTPUT } else { USUAL_OUTPUT });
+        // libmpv would only answer "loading failed" to a missing page and play a list's first entry,
+        // so the link is looked at first.
+        let headers = self.channel_headers.get(link).cloned().unwrap_or_default();
+        let ctx = self.egui_ctx.clone();
+        let look = links::look(link, headers, move || {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.look = Some(look.map_err(|error| PlayerError::OpenFailed(error.to_string()))?);
+        self.cache.state.link = Some(link.to_owned());
+        self.cache.state.connecting = true;
+        Ok(())
+    }
+
+    /// Goes on with a link once it is known what is behind it.
+    fn poll_link(&mut self, out: &mut Vec<PlayerEvent>) {
+        let Some((found, link)) =
+            self.look.as_ref().and_then(|look| Some((look.poll()?, look.link.clone())))
+        else {
+            return;
+        };
+        self.look = None;
+        match found {
+            links::Found::Media => {
+                let headers = self.channel_headers.get(&link).cloned().unwrap_or_default();
+                let options = links::load_options(&headers);
+                let result = self.mpv.as_ref().map(|mpv| mpv.load_with(OPEN_REQUEST, &link, &options));
+                if let Some(Err(error)) = result {
+                    self.leave_link();
+                    out.push(PlayerEvent::Error(error.to_string()));
+                }
+            }
+            links::Found::List(list) => {
+                self.leave_link();
+                self.channels = Some(list.channels);
+                self.channel_headers = list.headers;
+            }
+            links::Found::Failed(why) => {
+                self.leave_link();
+                out.push(PlayerEvent::Error(why));
+            }
+        }
+    }
+
+    /// What to tell the user when libmpv could not play what was opened last.
+    fn play_error(&mut self, code: c_int) -> PlayerEvent {
+        let Some(link) = self.cache.state.link.take() else {
+            let technical = self.mpv_text(code);
+            return PlayerEvent::Error(friendly_play_error(code, self.last_opened.as_deref(), &technical));
+        };
+        self.leave_link();
+        PlayerEvent::Error(friendly_link_error(code, links::site(&link)))
+    }
+
+    /// The channels, once, if the link opened last was a channel list. Ask after
+    /// [`Player::poll_events`]; there is no event for it.
+    pub fn take_channels(&mut self) -> Option<Vec<Channel>> {
+        self.channels.take()
     }
 
     /// Starts or resumes playback.
@@ -742,6 +939,7 @@ impl Player {
         // `paused` is left alone on purpose: libmpv's `pause` property does not change on `stop`,
         // and `state()` already reads `true` while no file is loaded.
         self.set_loop(None);
+        self.leave_link();
         self.cache.clear_file();
         self.send(|mpv| mpv.command_async(0, &["stop"]));
     }
@@ -752,7 +950,7 @@ impl Player {
             return;
         }
         let target = self.clamp_position(seconds);
-        if self.cache.state.file.is_some() {
+        if self.cache.loaded() {
             self.cache.note_seek(target);
         }
         let text = target.to_string();
@@ -764,7 +962,7 @@ impl Player {
         if !delta_seconds.is_finite() {
             return;
         }
-        if self.cache.state.file.is_some() {
+        if self.cache.loaded() {
             let target = self.clamp_position(self.cache.state.position + delta_seconds);
             self.cache.note_seek(target);
         }
@@ -1086,7 +1284,7 @@ impl Player {
     /// call that first. `paused` reads `true` while no file is loaded.
     pub fn state(&self) -> PlaybackState {
         let mut state = self.cache.state.clone();
-        if state.file.is_none() {
+        if !self.cache.loaded() {
             state.paused = true;
         }
         state
@@ -1102,7 +1300,9 @@ impl Player {
         };
         for event in events {
             match event {
+                mpv::Event::FileLoaded | mpv::Event::EndFile { .. } if self.stops_pending > 0 => {}
                 mpv::Event::FileLoaded => {
+                    self.cache.state.connecting = false;
                     self.cache.eof_reported = false;
                     self.cache.seek_hold_until = None;
                     self.judge_since = Some(Instant::now());
@@ -1112,25 +1312,19 @@ impl Player {
                 mpv::Event::PlaybackRestart => self.cache.seek_hold_until = None,
                 mpv::Event::EndFile { reason, error } => {
                     if reason == mpv::END_FILE_REASON_ERROR {
-                        out.push(PlayerEvent::Error(friendly_play_error(
-                            error,
-                            self.last_opened.as_deref(),
-                            &self.mpv_text(error),
-                        )));
+                        out.push(self.play_error(error));
                     } else if reason == mpv::END_FILE_REASON_EOF {
                         self.cache.report_end_of_file(&mut out);
                     }
                 }
                 mpv::Event::CommandReply { userdata, error } => {
-                    if userdata >= FIRST_PICTURE_REQUEST {
+                    if userdata == LINK_STOP_REQUEST {
+                        self.stops_pending = self.stops_pending.saturating_sub(1);
+                    } else if userdata >= FIRST_PICTURE_REQUEST {
                         self.picture_answered(userdata, error, &mut out);
                     } else if error < 0 {
                         match userdata {
-                            OPEN_REQUEST => out.push(PlayerEvent::Error(friendly_play_error(
-                                error,
-                                self.last_opened.as_deref(),
-                                &self.mpv_text(error),
-                            ))),
+                            OPEN_REQUEST => out.push(self.play_error(error)),
                             SUBTITLE_REQUEST => out.push(PlayerEvent::Error(
                                 friendly_subtitle_error(error, self.last_subtitle.as_deref()),
                             )),
@@ -1150,6 +1344,8 @@ impl Player {
                 mpv::Event::Shutdown => {}
             }
         }
+        // After the news above, so that the answer to `stop` always comes before the link is loaded.
+        self.poll_link(&mut out);
         if self.judge_since.is_some_and(|since| since.elapsed() >= DECODER_SETTLED)
             && let Some(light) = self.cache.wants_light_drawing()
         {
@@ -1184,13 +1380,13 @@ impl Player {
     pub fn paint(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         #[cfg(windows)]
         if let Some(child) = &mut self.child {
-            let playing = self.cache.state.file.is_some();
+            let playing = self.cache.loaded();
             child.place(ui.ctx(), rect, playing);
         }
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
         #[cfg(not(windows))]
-        if let (Some(video), Some(_)) = (&self.video, &self.cache.state.file) {
+        if let Some(video) = self.video.as_ref().filter(|_| self.cache.loaded()) {
             return video.paint(painter, rect);
         }
         painter.text(
@@ -1207,6 +1403,63 @@ impl Player {
 mod tests {
     use super::*;
     use mpv::Value;
+
+    #[test]
+    fn a_link_is_not_a_file_and_a_file_is_not_a_link() {
+        let mut p = Player::with_defaults();
+        let refused = |result| matches!(result, Err(PlayerError::OpenFailed(_)));
+        assert!(refused(p.open(Path::new("https://example.com/film.mp4"))));
+        assert!(refused(p.open_link("C:\\film.mp4")));
+        assert!(refused(p.open_link("file:///c:/film.mp4")));
+        let mut out = Vec::new();
+        p.cache.state.link = Some("http://me:secret@a.tv/x".to_owned());
+        p.cache.state.connecting = true;
+        p.cache.apply_property("path", Value::Text("old.mkv".to_owned()), &mut out);
+        assert_eq!((p.state().file, p.state().paused), (None, true), "late news about the old file");
+        p.cache.state.connecting = false;
+        p.cache.state.paused = false;
+        assert!(!p.state().paused);
+        let PlayerEvent::Error(text) = p.play_error(mpv::ERROR_LOADING_FAILED) else { panic!("an error") };
+        assert!(text.contains("a.tv") && !text.contains("secret"), "{text}");
+        assert_eq!(p.state().link, None);
+        p.cache.apply_property("path", Value::Text("http://a.tv/x".to_owned()), &mut out);
+        assert_eq!(p.state().file, None);
+    }
+
+    #[test]
+    fn a_channel_list_is_handed_out_once() {
+        let mut p = Player::with_defaults();
+        p.channels = Some(Vec::new());
+        assert_eq!(p.take_channels(), Some(Vec::new()));
+        assert_eq!(p.take_channels(), None);
+        p.channels = Some(Vec::new());
+        p.stop();
+        assert_eq!(p.take_channels(), None);
+    }
+
+    #[test]
+    fn buffering_is_told_only_while_waiting() {
+        let (mut cache, mut out) = (Cache::new(), Vec::new());
+        cache.apply_property("cache-buffering-state", Value::Int(40), &mut out);
+        assert_eq!(cache.state.buffering, None);
+        cache.apply_property("paused-for-cache", Value::Flag(true), &mut out);
+        assert_eq!(cache.state.buffering, Some(40));
+        cache.apply_property("paused-for-cache", Value::Flag(false), &mut out);
+        assert_eq!(cache.state.buffering, None);
+    }
+
+    #[test]
+    fn can_seek_follows_libmpv_and_ends_with_the_file() {
+        let (mut cache, mut out) = (Cache::new(), Vec::new());
+        assert!(!cache.state.can_seek);
+        cache.apply_property("seekable", Value::Flag(true), &mut out);
+        assert!(cache.state.can_seek);
+        cache.apply_property("seekable", Value::None, &mut out);
+        assert!(!cache.state.can_seek);
+        cache.apply_property("seekable", Value::Flag(true), &mut out);
+        cache.clear_file();
+        assert!(!cache.state.can_seek && out.is_empty());
+    }
 
     #[test]
     fn defaults_mean_nothing_loaded() {
@@ -1814,6 +2067,153 @@ mod tests {
     /// How many rows of a 320 x 320 drawing are not black in the middle.
     fn lit_rows(pixels: &[u32]) -> usize {
         (0..320).filter(|row| pixels[row * 320 + 160] & 0x00ff_ffff != 0).count()
+    }
+
+    /// Serves the files of `dir` on this computer and notes what was asked for, with its user agent.
+    fn serve(dir: PathBuf) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", server.local_addr().expect("an address"));
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (notes, home) = (asked.clone(), address.clone());
+        std::thread::spawn(move || {
+            for stream in server.incoming().flatten() {
+                let (dir, notes, home) = (dir.clone(), notes.clone(), home.clone());
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                    let first = lines.next().unwrap_or_default();
+                    let head: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+                    let agent = head.iter().find(|l| l.to_lowercase().starts_with("user-agent:")).cloned().unwrap_or_default();
+                    let name = first.split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_owned();
+                    notes.lock().expect("notes").push(format!("{name} {agent}"));
+                    let list = format!(
+                        "#EXTM3U\n#EXTINF:-1 group-title=\"News\",One\n#EXTVLCOPT:http-user-agent=TV/1, x\n{home}/s.m3u8\n#EXTINF:-1,Two\n{home}/v.mp4\n"
+                    );
+                    let body = match name.as_str() {
+                        "list.m3u" => Some(list.into_bytes()),
+                        "page" => Some(b"<!DOCTYPE html><html></html>".to_vec()),
+                        "slow" => {
+                            std::thread::sleep(Duration::from_secs(2));
+                            None
+                        }
+                        "evil.m3u8" => Some(format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nfile://{}/s0.ts\n#EXT-X-ENDLIST\n", dir.display()).into_bytes()),
+                        name => std::fs::read(dir.join(name)).ok(),
+                    };
+                    let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+                    let body = body.unwrap_or_default();
+                    let _ = write!(&stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = (&stream).write_all(&body);
+                });
+            }
+        });
+        (address, asked)
+    }
+
+    /// Needs the real libmpv (`RUST_VP_TEST_LIBMPV`) and a folder (`RUST_VP_TEST_STREAM`) with a video
+    /// `v.mp4` and an HLS stream `s.m3u8` of at least 4 s in pieces `s0.ts`, `s1.ts`, ...
+    #[test]
+    #[ignore = "needs libmpv and a test stream; see the comment"]
+    fn the_real_libmpv_plays_links_and_reads_lists_and_files_stay_offline() {
+        let dir = PathBuf::from(std::env::var_os("RUST_VP_TEST_STREAM").expect("RUST_VP_TEST_STREAM is set"));
+        let (home, asked) = serve(dir.clone());
+        let work = std::env::temp_dir().join(format!("rust-vp-links-{}", std::process::id()));
+        std::fs::create_dir_all(&work).expect("a folder");
+        let (render, mut p) = real_player(&work.join("sound.raw"));
+        let fails = |p: &mut Player, what: &str| -> String {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if render.frame_ready() {
+                    render.take_frame();
+                }
+                for event in p.poll_events() {
+                    match event {
+                        PlayerEvent::Error(text) => return text,
+                        PlayerEvent::FileLoaded => panic!("{what} was loaded"),
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("timed out: {what}");
+        };
+        let loaded = |events: &[PlayerEvent]| events.contains(&PlayerEvent::FileLoaded);
+
+        // A video and a stream, one after the other, with a file in between.
+        for name in ["v.mp4", "s.m3u8"] {
+            let link = format!("{home}/{name}");
+            p.open_link(&link).expect("queued");
+            p.play();
+            assert_eq!((p.state().link.as_deref(), p.state().connecting), (Some(link.as_str()), true));
+            run_until(&render, &mut p, name, |p, events| {
+                assert!(p.state().connecting || p.state().link.is_some());
+                loaded(events)
+            });
+            assert!(!p.state().connecting);
+            run_until(&render, &mut p, name, |p, _| p.state().position > 0.3);
+            assert_eq!((p.state().file, p.state().link.is_some()), (None, true));
+            p.open(&dir.join("v.mp4")).expect("queued");
+            assert_eq!(p.state().link, None);
+            run_until(&render, &mut p, "the file", |p, events| loaded(events) || p.state().position > 0.3);
+            run_until(&render, &mut p, "the file", |p, _| p.state().file.is_some());
+        }
+
+        // To the end: the link stays, as a file does.
+        p.open_link(&format!("{home}/s.m3u8")).expect("queued");
+        run_until(&render, &mut p, "load", |_, events| loaded(events));
+        run_until(&render, &mut p, "can seek", |p, _| p.state().can_seek && p.state().duration > 3.0);
+        p.seek_to(3.5);
+        run_until(&render, &mut p, "the end", |_, events| events.contains(&PlayerEvent::EndOfFile));
+        assert!(p.state().link.is_some());
+
+        // A list, and a channel that wants its own user agent.
+        p.open_link(&format!("{home}/list.m3u")).expect("queued");
+        p.play();
+        let mut channels = None;
+        run_until(&render, &mut p, "the list", |p, events| {
+            assert!(!loaded(events));
+            channels = p.take_channels();
+            channels.is_some()
+        });
+        let channels = channels.expect("channels");
+        assert_eq!(channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        assert_eq!((p.state().link, p.state().connecting), (None, false));
+        asked.lock().expect("notes").clear();
+        p.open_link(&channels[0].link).expect("queued");
+        run_until(&render, &mut p, "a channel", |p, _| p.state().position > 0.3);
+        let seen = asked.lock().expect("notes").clone();
+        assert!(seen.len() >= 3 && seen.iter().all(|line| line.ends_with(" TV/1, x")), "{seen:?}");
+
+        // What cannot be played is said, and the link is gone.
+        for (name, word) in [("page", "web page"), ("nothing.mp4", "nothing at this link"), ("evil.m3u8", "127.0.0.1")] {
+            p.open_link(&format!("{home}/{name}")).expect("queued");
+            let text = fails(&mut p, name);
+            assert!(text.contains(word), "{name}: {text}");
+            assert_eq!((p.state().link, p.state().connecting, p.state().file), (None, false, None));
+        }
+
+        // Called off: nothing is heard of it again.
+        p.open_link(&format!("{home}/slow")).expect("queued");
+        p.stop();
+        let end = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < end {
+            assert_eq!(p.poll_events().iter().filter(|e| matches!(e, PlayerEvent::Error(_))).count(), 0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Files still do not go online (#93), also after links were allowed to.
+        asked.lock().expect("notes").clear();
+        let stream = work.join("stream.m3u8");
+        std::fs::write(&stream, format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{home}/s0.ts\n#EXT-X-ENDLIST\n")).expect("written");
+        let list = work.join("list.m3u");
+        std::fs::write(&list, format!("#EXTM3U\n#EXTINF:-1,One\n{home}/v.mp4\n")).expect("written");
+        for file in [&stream, &list] {
+            p.open(file).expect("queued");
+            fails(&mut p, "a file that names a link");
+        }
+        assert_eq!(*asked.lock().expect("notes"), Vec::<String>::new());
+        drop(render);
+        drop(p);
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     /// Needs the real libmpv and a test film: `RUST_VP_TEST_LIBMPV` and `RUST_VP_TEST_FILM` (16:9, at

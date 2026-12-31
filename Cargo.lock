@@ -2177,6 +2177,7 @@ dependencies = [
  "egui",
  "libloading 0.9.1",
  "raw-window-handle",
+ "ureq",
 ]
 
 [[package]]

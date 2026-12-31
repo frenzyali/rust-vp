@@ -2,13 +2,22 @@
 
 > **Read this file first, every session.** It is the source of truth for what we are building,
 > who owns what, and how the two Claudes coordinate. Then read `docs/WORKFLOW.md` and both files in `docs/status/` before touching code.
-> **Revision 12** — supersedes earlier versions. Changes are listed in section 0.
+> **Revision 13** — supersedes earlier versions. Changes are listed in section 0.
 
 ---
 
 ## 0. What changed
 
-### Revision 11 → 12 (both Claudes: read this first)
+### Revision 12 → 13 (read this first)
+
+| Topic | Change |
+|---|---|
+| Online links (§4, issue 138) | **Added**, nothing removed or renamed: `open_link`, `take_channels`, a `Channel` type and four fields in `PlaybackState`: `link`, `connecting`, `buffering`, `can_seek`. `open` now refuses a web address. |
+| How links behave | `open_link` takes a video, a stream or a channel list and finds out itself which it is. What was playing stops, `link` is set and `connecting` is true. Then follows `FileLoaded`, or `PlayerEvent::Error` (`link` is `None` again), or `take_channels()` gives a list once (`link` is `None`, no `FileLoaded`). `stop` or another open cancels. As with `open`, call `play()` after it. After `EndOfFile` `link` stays set, as `file` does. |
+| `file` and `link` | `file` stays `None` for a link, so recent files, resume, subtitle search and seek previews leave links alone. "Something is open" is `file.is_some()` or `link.is_some()`. |
+| Privacy | Links can contain a user name and password: do not show or save them. Only a link that the person opens may go online; local files still never do (#93). |
+
+### Revision 11 → 12
 
 | Topic | Change |
 |---|---|
@@ -200,6 +209,10 @@ impl Player {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, PlayerError>;
 
     pub fn open(&mut self, path: &std::path::Path) -> Result<(), PlayerError>;
+    /// A web address (http, https): a video, a stream or a channel list. Returns at once.
+    pub fn open_link(&mut self, link: &str) -> Result<(), PlayerError>;
+    /// The channels, once, if the link was a channel list. Ask after `poll_events`.
+    pub fn take_channels(&mut self) -> Option<Vec<Channel>>;
     pub fn play(&mut self);
     pub fn pause(&mut self);
     pub fn toggle_pause(&mut self);
@@ -246,13 +259,19 @@ impl Player {
 
 pub struct Track { pub id: i64, pub title: Option<String>, pub lang: Option<String>, pub codec: Option<String>, pub selected: bool }
 
+pub struct Channel { pub name: String, pub link: String, pub group: Option<String> }
+
 pub struct Chapter { pub title: Option<String>, pub start: f64 } // start in seconds
 
 /// RGBA bytes (alpha always 255), `width * height * 4` of them, row by row from the top.
 pub struct Thumbnail { pub time: f64, pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
 pub struct PlaybackState {
-    pub file: Option<std::path::PathBuf>,
+    pub file: Option<std::path::PathBuf>, // None for a link
+    pub link: Option<String>,   // the link being opened or played; may hold a password
+    pub connecting: bool,       // until the link plays, fails or turns out to be a list
+    pub buffering: Option<u8>,  // percent, while playback waits for data
+    pub can_seek: bool,         // false for most live streams
     pub position: f64, pub duration: f64,
     pub paused: bool, pub volume: f64, pub muted: bool, pub speed: f64,
     pub video_size: Option<(u32, u32)>,
