@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use egui::{Align2, Context, Frame, Id, Margin, Pos2, Rect, Ui, Vec2};
-use rust_vp_player::{Chapter, PlaybackState, SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN, Track};
+use rust_vp_player::{Chapter, PlaybackState, RtxStatus, SUBTITLE_SCALE_MAX, SUBTITLE_SCALE_MIN, Track};
 
 use super::actions::{Action, SPEEDS, SUBTITLE_DELAY_STEP, is_normal_speed, shift_number, shift_words, speed_label, track_detail, track_names, track_short};
 use super::bar::format_time;
@@ -66,6 +66,8 @@ pub struct PopoverInfo<'a> {
     pub section_start: Option<f64>,
     /// The hardware decoder in use (such as "d3d11va"); `None` = the processor decodes.
     pub hardware: Option<&'a str>,
+    /// Whether RTX upscaling is happening, or why not.
+    pub rtx: RtxStatus,
     pub sleep: Sleep,
     /// "Tell me when a new version is out" is on.
     pub update_check: bool,
@@ -222,6 +224,27 @@ fn audio(ui: &mut Ui, info: &PopoverInfo<'_>, st: &PlaybackState, actions: &mut 
     note(ui, "Lips and voice out of step? Move the sound. Hold Shift for whole seconds.");
 }
 
+/// What is said under the switch for RTX upscaling. It must only sound like it works when it does.
+fn rtx_words(status: RtxStatus) -> Option<&'static str> {
+    Some(match status {
+        RtxStatus::Off => return None,
+        RtxStatus::NotNeeded => "On. Starts when a video is shown larger than it is.",
+        RtxStatus::Starting => "Asking the graphics card\u{2026}",
+        RtxStatus::Active => "Working: the graphics card is sharpening this video.",
+        RtxStatus::NoRtxCard => "Not working: this needs an NVIDIA RTX graphics card. Videos play as usual.",
+        RtxStatus::OtherCardInUse => {
+            "Not working: Windows runs rust-vp on another graphics card. Choose the NVIDIA card for it in Windows (Settings, System, Display, Graphics), then start rust-vp again."
+        }
+        RtxStatus::OffInDriver => {
+            "Not working: the graphics card is not doing it. Open the NVIDIA app, go to System, then Video, and switch on Super Resolution. Then come back here."
+        }
+        RtxStatus::NotForThisVideo => "Not used for this video: it is HDR or has an unusual colour format.",
+        RtxStatus::Failed => "Not working: it could not be started. The video plays as usual.",
+        // The player may learn to say more.
+        _ => "Not working. Videos play as usual.",
+    })
+}
+
 fn picture(ui: &mut Ui, info: &PopoverInfo<'_>, st: &PlaybackState, actions: &mut Vec<Action>) {
     let has_player = info.state.is_some();
     let loaded = st.file.is_some();
@@ -247,6 +270,17 @@ fn picture(ui: &mut Ui, info: &PopoverInfo<'_>, st: &PlaybackState, actions: &mu
     note(ui, "Filling the window cuts off the edges, and is kept for later files.");
     note(ui, "Zoom is for black bars that are part of the film. Keys: A shape, Z zoom.");
     hairline(ui);
+    // The player has it on Windows only.
+    if cfg!(windows) {
+        let row = Row::new("RTX upscaling").sub("Sharper picture when a small video fills a large window. Uses more power.");
+        if row.toggle(st.rtx_upscaling).enabled(has_player).show(ui).clicked() {
+            actions.push(Action::Extra(Extra::ToggleRtx));
+        }
+        if let Some(words) = rtx_words(info.rtx) {
+            note(ui, words);
+        }
+        hairline(ui);
+    }
     let has_picture = loaded && st.video_size.is_some();
     if Row::new("Save picture").lead(Icon::Camera).value("to Pictures, rust-vp").key("C").enabled(has_picture).show(ui).clicked() {
         actions.push(Action::Extra(Extra::SavePicture));
@@ -540,6 +574,26 @@ mod tests {
         assert_eq!(fraction_scale(scale_fraction(1.3)), 1.3);
         assert_eq!(fraction_scale(0.5004), 1.65);
         assert_eq!(scale_fraction(99.0), 1.0);
+    }
+
+    #[test]
+    fn rtx_upscaling_is_called_working_only_when_it_is() {
+        let all = [
+            RtxStatus::Off,
+            RtxStatus::NotNeeded,
+            RtxStatus::Starting,
+            RtxStatus::Active,
+            RtxStatus::NoRtxCard,
+            RtxStatus::OtherCardInUse,
+            RtxStatus::OffInDriver,
+            RtxStatus::NotForThisVideo,
+            RtxStatus::Failed,
+        ];
+        for status in all {
+            let says_so = rtx_words(status).is_some_and(|words| words.starts_with("Working"));
+            assert_eq!(says_so, status == RtxStatus::Active, "{status:?}");
+        }
+        assert!(rtx_words(RtxStatus::OffInDriver).is_some_and(|words| words.contains("NVIDIA app")));
     }
 
     #[test]

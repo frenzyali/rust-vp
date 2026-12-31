@@ -2,13 +2,23 @@
 
 > **Read this file first, every session.** It is the source of truth for what we are building,
 > who owns what, and how the two Claudes coordinate. Then read `docs/WORKFLOW.md` and both files in `docs/status/` before touching code.
-> **Revision 12** — supersedes earlier versions. Changes are listed in section 0.
+> **Revision 13** — supersedes earlier versions. Changes are listed in section 0.
 
 ---
 
 ## 0. What changed
 
-### Revision 11 → 12 (both Claudes: read this first)
+### Revision 12 → 13 (both Claudes: read this first)
+
+| Topic | Change |
+|---|---|
+| RTX upscaling (§4, issue 119) | **Added**, nothing removed or renamed: `set_rtx_upscaling(on)`, `rtx_status()`, the type `RtxStatus` and `PlaybackState.rtx_upscaling`. The setter follows `set_fill`: it returns at once, stays until changed and works before a file is open. It is a wish: no `PlayerEvent` follows, whatever happens. |
+| What may be shown | Only `RtxStatus::Active` means that it works. **NVIDIA's driver accepts the request even when it does nothing** (its own switch is off on a new PC), and so does libmpv's log. So `crates/player/src/rtx.rs` enlarges a test picture with and without RTX on a thread of its own and compares; the filter is only used if the two differ. It checks again for every file and when the window comes back to the front. |
+| The filter | `d3d11vpp` under the label `@rtx`; add other filters with `vf add`, never with `vf set`, which would remove it. It is there only while the video is enlarged, and is taken away before the next file is opened. HDR and anything but 4:2:0 in 8 or 10 bits is left alone. |
+| `video_size` | Is now read from `video-params` (before the filters) and not from `dwidth` / `dheight` (after them), so that upscaling does not change it. |
+| Saved pictures | While upscaling is active, `save_picture` saves the enlarged picture. |
+
+### Revision 11 → 12
 
 | Topic | Change |
 |---|---|
@@ -216,8 +226,12 @@ impl Player {
     pub fn set_fill(&mut self, fill: bool);             // crop to fill the window
     pub fn set_zoom(&mut self, factor: f64);            // 1.0..=3.0, 1.0 = the whole picture
     pub fn set_aspect(&mut self, ratio: Option<f64>);   // width / height, 0.5..=4.0; None = as the file says
+    pub fn set_rtx_upscaling(&mut self, on: bool);      // Windows: an NVIDIA RTX card enlarges small videos
+    /// Whether that is happening, or why not. Only `Active` means it works.
+    pub fn rtx_status(&self) -> RtxStatus;
     pub fn chapters(&self) -> &[Chapter];
     pub fn set_loop(&mut self, range: Option<(f64, f64)>); // repeat a section, in seconds; None = off
+    /// In the video's own size (enlarged while RTX upscaling is active).
     /// `.png` or `.jpg`; replaces an existing file. Queued: a failure arrives as `PlayerEvent::Error`.
     pub fn save_picture(&mut self, path: &std::path::Path) -> Result<(), PlayerError>;
     /// The picture that has just been written, once.
@@ -264,7 +278,11 @@ pub struct PlaybackState {
     pub zoom: f64,            // default 1.0
     pub aspect: Option<f64>,
     pub loop_range: Option<(f64, f64)>,
+    pub rtx_upscaling: bool,  // wanted; see rtx_status()
 }
+
+#[non_exhaustive]
+pub enum RtxStatus { Off, NotNeeded, Starting, Active, NoRtxCard, OtherCardInUse, OffInDriver, NotForThisVideo, Failed }
 
 pub enum PlayerEvent { FileLoaded, EndOfFile, Error(String), TracksChanged }
 pub enum PlayerError { LibMpvMissing, OpenFailed(String), Mpv(String) }

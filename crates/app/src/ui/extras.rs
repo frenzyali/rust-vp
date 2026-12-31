@@ -28,6 +28,8 @@ pub enum Extra {
     AudioDelayBy(f64),
     AudioDelayReset,
     ToggleFill,
+    /// Let an NVIDIA RTX card enlarge small videos.
+    ToggleRtx,
     SetZoom(f64),
     StepZoom,
     SetShape(Option<f64>),
@@ -193,7 +195,7 @@ impl App {
         let st = player.state();
         let loaded = st.file.is_some();
         match extra {
-            // These two work with nothing open and are remembered.
+            // These three work with nothing open and are remembered.
             Extra::ToggleClearVoices => {
                 player.set_clear_voices(!st.clear_voices);
                 self.extras.say(Icon::Audio, if st.clear_voices { "Clear voices off" } else { "Clear voices on" });
@@ -201,6 +203,11 @@ impl App {
             Extra::ToggleFill => {
                 player.set_fill(!st.fill);
                 self.keep_fill(!st.fill);
+            }
+            Extra::ToggleRtx => {
+                player.set_rtx_upscaling(!st.rtx_upscaling);
+                self.settings.rtx_upscaling = !st.rtx_upscaling;
+                self.persist();
             }
             _ if !loaded => {}
             Extra::AudioDelayBy(delta) => player.set_audio_delay(step_tenths(st.audio_delay, delta)),
